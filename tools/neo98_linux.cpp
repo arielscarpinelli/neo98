@@ -516,7 +516,7 @@ int main(int argc, char **argv)
     int width, height;
     User::PixelsSize(width, height);
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-        SDL_CreateWindow("Neo98 Linux x64 | Ctrl+Shift+M: Machine", SDL_WINDOWPOS_CENTERED,
+        SDL_CreateWindow("Neo98 " NEO98_LINUX_SHORT " | Ctrl+Shift+M: Machine", SDL_WINDOWPOS_CENTERED,
                          SDL_WINDOWPOS_CENTERED, width * options.scale, height * options.scale,
                          SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI),
         SDL_DestroyWindow);

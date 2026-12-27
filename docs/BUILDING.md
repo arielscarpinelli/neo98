@@ -85,7 +85,7 @@ python3 tools/test_release_smoke.py --source build/win98-c --program NOTEPAD.EXE
 
 `python3 tools/test_public.py` runs every test that needs no Windows
 installation, a few at a time, and prints one table. This is what CI runs on
-Linux x64 and macOS. Tests that need drive C: are listed as NEEDS-WIN98
+Linux x64, Linux ARM64 and macOS. Tests that need drive C: are listed as NEEDS-WIN98
 instead of failing. `tools/public_tests.json` lists the tests known to fail on
 each platform; the run fails only on other failures.
 
@@ -213,6 +213,11 @@ not with version 2. The Linux version contains no Unicorn, the only part of
 Neo98 that is limited to the GPL version 2, so a Linux package with shaderc
 is distributed under the GPL version 3. The Mac app contains Unicorn and
 stays under version 2. Neo98's own license, GPL-2.0-or-later, allows both.
+
+## Raspberry Pi
+
+A 64-bit Raspberry Pi builds Neo98 from source, with the engines of the Mac
+and the window of Linux: [RASPBERRY-PI.md](RASPBERRY-PI.md).
 
 ## Making a release
 

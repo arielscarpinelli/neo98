@@ -353,8 +353,8 @@ def main():
     parser.add_argument('--only', nargs='+', choices=PARTS)
     args = parser.parse_args()
     mac = sys.platform == 'darwin'
-    if not mac and not native_app.native_x64():
-        raise SystemExit('This test drives the Linux x64 host under X11 or the Mac host.')
+    if not mac and not native_app.linux_host():
+        raise SystemExit('This test drives the Linux host under X11 or the Mac host.')
     if not mac and not os.environ.get('DISPLAY'):
         # Every part runs the GUI host with its X11 window (the host's default
         # driver); without a display it cannot start.

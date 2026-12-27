@@ -108,7 +108,7 @@ def main():
     if args.build_only:
         from native_app import build_host
         print(f'Host {target}, GPU {gpu}: {build_host(vulkan=gpu == "vulkan")}', flush=True)
-        if target == 'linux-x64':
+        if target.startswith('linux-'):
             from native_app import build_kms_host
             print(f'KMS host: {build_kms_host(vulkan=gpu == "vulkan")}', flush=True)
         return 0
@@ -183,7 +183,7 @@ def main():
         command.append('--seamless')
     if args.no_seamless:
         command.append('--no-seamless')
-    platform = 'Linux x64' if sys.platform.startswith('linux') else 'macOS'
+    platform = {'linux-x64': 'Linux x64', 'linux-arm64': 'Linux ARM64'}.get(target, 'macOS')
     menu_hint = 'Ctrl+Shift+M opens the machine menu.' if sys.platform.startswith('linux') else 'Use the Machine menu for restart, media and reports.'
     print(hint if args.exe else
           f"Windows 98 {entry['window']} in a {platform} host window. {menu_hint} Close the window to exit.", flush=True)

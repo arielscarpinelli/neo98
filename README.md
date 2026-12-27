@@ -163,6 +163,10 @@ build/Neo98.AppDir/AppRun
 
 This builds the same package as the release, in `build/Neo98.AppDir`.
 
+### Raspberry Pi
+
+Neo98 also builds on a Raspberry Pi 4 or 5 with the 64-bit Raspberry Pi OS. This is new and experimental, and there is no ready-made package: [docs/RASPBERRY-PI.md](docs/RASPBERRY-PI.md) has the steps.
+
 [docs/BUILDING.md](docs/BUILDING.md) has the details, including running Neo98 from the command line. [ARCHITECTURE.md](ARCHITECTURE.md) explains how Neo98 works inside, and [docs/ARM64-APPS.md](docs/ARM64-APPS.md) shows how to write native ARM64 programs for it.
 
 ## License

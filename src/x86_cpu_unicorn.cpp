@@ -89,7 +89,7 @@ class UnicornCpu final : public Cpu
   public:
     unsigned ImageDataPageSize() const override
     {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__aarch64__)
         return getpagesize() == 16384 ? 16384 : 0;
 #else
         return 0;

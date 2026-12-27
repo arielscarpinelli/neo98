@@ -84,7 +84,7 @@ release.
 
 ## In the Linux version
 
-The Linux version runs x86 code directly on the processor and contains
+The Linux version for PCs runs x86 code directly on the processor and contains
 neither FEX nor Unicorn. For 3D graphics it adds:
 
 | Project | What Neo98 uses it for | License |
@@ -97,6 +97,10 @@ in the Linux package is limited to the GPL version 2, a Linux package with
 shaderc is distributed under the GPL version 3
 ([LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt)). The Mac app contains Unicorn
 and stays under version 2.
+
+A build for a Raspberry Pi contains FEX and Unicorn, as the Mac app does.
+Unicorn keeps it under version 2, so there is no package of it with shaderc
+([docs/RASPBERRY-PI.md](docs/RASPBERRY-PI.md)).
 
 ## In the SDK for ARM64 programs
 

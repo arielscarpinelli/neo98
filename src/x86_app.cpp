@@ -58,6 +58,7 @@
 #include <strings.h> // strcasecmp
 #if defined(__linux__)
 #include <malloc.h> // malloc_trim
+#include <unistd.h> // sysconf
 #endif
 #include "../sdk/lib/neo98_touch_abi.h"
 
@@ -2181,7 +2182,9 @@ void Application::FreeProcessStorage(void *storage)
 }
 void Application::ReturnZeroPages(Application &process)
 {
-    constexpr size_t Page = 4096;
+    // The page of the host: madvise rounds the length up to one, and with the
+    // 16 KiB of a Raspberry Pi 5 it took bytes behind the zeros along.
+    static const size_t Page = size_t(sysconf(_SC_PAGESIZE));
     auto *bytes = reinterpret_cast<unsigned char *>(&process);
     const size_t first = (Page - reinterpret_cast<uintptr_t>(bytes) % Page) % Page;
     size_t run = 0;
