@@ -188,6 +188,8 @@ def cached_runner(binary, flags, compile_flags, source, inputs, link_flags, env,
     if sys.platform == 'darwin':
         files.append(ROOT / 'tools/arm64_hypervisor.entitlements')
     key = _identity({'flags': flags, 'compile_flags': compile_flags,
+                     # state_guards asks for it.
+                     **({'arm64_states': env.get('NEO98_ARM64_STATES')} if linux_arm64() else {}),
                      'link_flags': list(map(str, link_flags)), 'inputs': list(map(str, inputs)),
                      'environment': build_environment(env), 'response_files': _response_files([*flags, *map(str, link_flags)], ROOT),
                      'files': {str(p): _hash(p) for p in files if p.is_file()}})
@@ -562,6 +564,11 @@ def state_guards(binary, env, frames=True, output=None):
             found.append('state frames: give the function its line in src/state_rules/frames.calls '
                          '')
             found += (result.stdout + result.stderr).splitlines()
+    if linux_arm64() and not found and env.get('NEO98_ARM64_STATES') != '1':
+        # Reviewed, but no state of a Windows program was ever saved and
+        # loaded there (docs/RASPBERRY-PI.md).
+        found.append('saved states of Windows programs are untested on Linux ARM64; '
+                     'NEO98_ARM64_STATES=1 builds a host that has them')
     return found
 
 

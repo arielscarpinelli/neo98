@@ -89,10 +89,15 @@ limited to that version. On x64 there is no Unicorn in the package
 
 The state of a Windows program cannot be saved yet: the build says "cannot save
 Windows programs" and goes on. A saved state holds the frames of Neo98's own
-functions, and `src/state_rules/frames.linux.calls` lists how many calls the x64
-compiler makes in each. For ARM64 three functions differ (`ResumeInner`,
-`DefaultWindowMessage`, `ContinueCreateWindow`), and nobody has reviewed those
-calls yet (`tools/state_frames.py`).
+functions. The calls in them where that can happen were reviewed for ARM64 with
+LLVM 18 and 19 (`arm64=` in `src/state_rules/frames.linux.calls`), but nobody
+has saved and loaded a Windows program there. To try it, build with
+
+```sh
+NEO98_ARM64_STATES=1 python3 neo98.py build
+```
+
+and keep a copy of drive C: and of saves you care about.
 
 ## What is tested
 
