@@ -52,6 +52,7 @@ if __name__ == '__main__':
         print('SKIP: needs i686-w64-mingw32-gcc')
         _sys.exit(77)
 import argparse
+import ctypes
 import os
 import shutil
 import subprocess
@@ -146,6 +147,13 @@ def prepare(drive):
                     str(drive / 'PCOST.EXE')], check=True)
 
 
+def small_pages():
+    """Pages of the usual size for the host, in the child before it starts. With
+    transparent huge pages (2 MB) a program of 5 MB held up to 19, more or less
+    by the free memory of the computer. PR_SET_THP_DISABLE is 41."""
+    ctypes.CDLL(None).prctl(41, 1, 0, 0, 0)
+
+
 def run(kms, drive, stages, settle, log_path, detail=False):
     """One session: the measurement of every stage, the last after all ended."""
     for stale in drive.glob('PCOST.[MG]*'):
@@ -159,7 +167,8 @@ def run(kms, drive, stages, settle, log_path, detail=False):
     with log_path.open('w') as log:
         process = subprocess.Popen([str(kms), '--drive-c', str(drive), '--desktop', '800x600', '--exe', 'C:\\PCOST.EXE',
                                     '--command', 'PCOST.EXE C:\\PCOST.LST', '--time-limit', '900'],
-                                   cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+                                   cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                   preexec_fn=None if native_app.native_x64() else small_pages)
         deadline = time.monotonic() + 900
         while process.poll() is None and time.monotonic() < deadline and len(measured) <= len(stages):
             for marker in drive.glob('PCOST.M*'):
@@ -263,9 +272,8 @@ def main():
     each = (first - alone) / PROGRAMS
     largest = sorted(m[2]['files'].get('neo98-direct', [0]))[len(m[2]['files'].get('neo98-direct', [0])) // 2]
     # The file of private pages and its runs belong to the native CPU of x64.
-    # With FEX the rounds are not alike: six rounds of 32 on ARM64 Linux cost 240,
-    # 305, 323, 342, 338 and 350 MB, all but 2 MB of it given back each time. What
-    # a program costs is limited there instead.
+    # With FEX the first round costs less than the later ones (159, 190 and 188 MB
+    # on ARM64 Linux). What a program costs is limited there instead.
     native = native_app.native_x64()
     third_each = (third - ended_again) / PROGRAMS
     checks = {
@@ -279,7 +287,7 @@ def main():
             ended_again - ended < 4 * MB,
         **({f'the third {PROGRAMS} cost {(third - ended_again) / MB:.1f} MB, the first {(first - alone) / MB:.1f}: '
             f'within 16 of each other': abs((third - ended_again) - (first - alone)) < 16 * MB} if native else
-           {f'one of the third {PROGRAMS} costs {third_each / MB:.1f} MB, less than 14': 0 < third_each < 14 * MB}),
+           {f'one of the third {PROGRAMS} costs {third_each / MB:.1f} MB, less than 8': 0 < third_each < 8 * MB}),
         **({} if not native else {f'a program that calls into 32 pages of data has {jump} runs of pages at its end, one that only writes them '
         f'{plain} (exit {jump_code} and {plain_code})': plain > 0 and jump_code == 0 and plain_code == 0 and jump <= plain + 1}),
         f'no file of private pages is left of an ended program: {len(m[3]["files"].get("neo98-direct", []))} files '

@@ -24,7 +24,7 @@ sudo apt install git make patch clang llvm lld libsdl2-dev libgtk-3-dev cmake \
     ninja-build python3-venv pkg-config zlib1g-dev xwayland \
     libdrm-dev libinput-dev libudev-dev \
     libvulkan-dev libshaderc-dev glslang-tools mesa-vulkan-drivers \
-    qemu-system-x86 mtools cabextract tesseract-ocr
+    qemu-system-x86 mtools cabextract tesseract-ocr curl
 git clone https://github.com/horvath456/neo98.git
 cd neo98
 python3 neo98.py build
@@ -100,12 +100,34 @@ platforms: a state tells text from bytes by it.
 Tested on ARM64 Linux with pages of 4 KiB. With the 16 KiB pages of a Raspberry
 Pi 5 it was not tried: keep a copy of drive C: and of saves you care about.
 
+## Memory
+
+A small Windows program costs about 5 MB. Where Linux gives programs transparent
+huge pages without being asked (`always` in
+`/sys/kernel/mm/transparent_hugepage/enabled`) it takes up to 19 MB. If memory is
+short, `echo madvise | sudo tee /sys/kernel/mm/transparent_hugepage/enabled`
+changes that until the next start.
+
+## ARM64 programs
+
+Windows programs built for ARM64, which the Mac version runs, do not run here;
+Neo98 on Linux runs x86 programs only.
+
 ## What is tested
 
+On Debian 13 for ARM64 in a virtual machine, with pages of 4 KiB and Windows 98
+SE installed, the host tests pass: Windows and DOS programs, sound, printing,
+saved states, the X11, Wayland and console hosts, and Direct3D with Mesa's
+software driver. The tests of what only macOS or an x64 processor has skip
+themselves, and so do those that need games or discs that are not there.
+
 The tests of the engines (`tools/test_cpu_*.py`, `tools/test_fex_*.py`,
-`tools/test_x87_precision.py`) pass with pages of 4 KiB, and their programs also
-under QEMU's Cortex-A72 with a 4 KiB kernel and its Cortex-A76 with a 16 KiB one.
-`python3 tools/test_public.py` runs those and the others that need no Windows.
+`tools/test_x87_precision.py`) also ran under QEMU's Cortex-A72 with a 4 KiB
+kernel and its Cortex-A76 with a 16 KiB one.
+
+One test does not pass there: `tools/test_d3d_demo_guest.py` finds about 200
+pixels of the floor that differ between the two Direct3D devices, where it
+allows 33. Whether that is the software driver is open.
 
 ## What is not tested
 
@@ -113,8 +135,7 @@ under QEMU's Cortex-A72 with a 4 KiB kernel and its Cortex-A76 with a 16 KiB one
   the GPU has what Neo98 needs was read in the source of Mesa 25.0; the renderer
   itself ran on ARM64 with Mesa's software driver, with the same 24-bit depth
   buffer (`tools/test_vulkan.py`).
-- The windows of Neo98 with the 16 KiB kernel of a Raspberry Pi 5; only the
-  engines ran with such pages. If something fails there, try the 4 KiB one:
+- Windows with the 16 KiB kernel of a Raspberry Pi 5; only the engines ran with
+  such pages. If something fails there, try the 4 KiB one:
   `kernel=kernel8.img` in `/boot/firmware/config.txt`.
-- Windows programs. The tests that ran need no Windows; those that do say
-  NEEDS-WIN98.
+- The console host (`neo98-kms`) on a real screen.
