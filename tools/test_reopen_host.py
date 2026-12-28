@@ -38,15 +38,14 @@ After a round the fixture counts the descriptors of its local descriptor
 table with LAR. Checked for each: every round answered without error; the
 count after the last round is the one after the second (the first round
 loads what stays loaded, the second shows what a round costs when it does);
-and the memory of the host (resident pages, /proc/PID/smaps_rollup) after the
+and the memory of the host (resident pages) after the
 last round is within a few megabytes of the one after the second.
+
+FEX does not know LAR, so where it is the engine the programs run on Unicorn.
 
     build/analysis-venv/bin/python tools/test_reopen_host.py [--no-build] [--keep] [--rounds N] [mode ...]
 """
 import sys as _sys
-from test_support import skip as _skip
-if _sys.platform != 'linux':
-    _skip('this test requires the Linux host')
 if __name__ == '__main__':
     import shutil as _shutil
     if not _shutil.which('i686-w64-mingw32-gcc'):  # the fixture is built with it; docs/BUILDING.md
@@ -133,6 +132,11 @@ def write_cinepak(path):
 
 
 def resident(pid):
+    if sys.platform == 'darwin':
+        # neo98-kms is a launcher there (tools/kms_on_mac.py): the host is its child.
+        child = subprocess.run(['pgrep', '-P', str(pid)], capture_output=True, text=True).stdout.split()
+        size = subprocess.run(['ps', '-o', 'rss=', '-p', (child or [str(pid)])[0]], capture_output=True, text=True).stdout
+        return int(size or 0) * 1024
     for line in Path(f'/proc/{pid}/smaps_rollup').read_text().splitlines():
         if line.startswith('Rss:'):
             return int(line.split()[1]) * 1024
@@ -147,15 +151,13 @@ def main():
     parser.add_argument('--rounds', type=int, default=50)
     parser.add_argument('modes', nargs='*', choices=[*MODES, []], default=[])
     args = parser.parse_args()
-    if not native_app.linux_host():
-        raise SystemExit('neo98-kms is a Linux host.')
     if not args.no_build:
         native_app.build_kms_host(vulkan=False)
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
     drive = WORK / 'c'
     pristine = win98_c.use_pristine()
-    subprocess.run(['cp', '-a', '--reflink=auto', str(pristine), str(drive)], check=True)
+    subprocess.run([*__import__('test_support').CLONE, str(pristine), str(drive)], check=True)
     if win98_c.journal(pristine).is_file():
         shutil.copy2(win98_c.journal(pristine), win98_c.journal(drive))
     subprocess.run(['i686-w64-mingw32-gcc', '-Os', str(ROOT / 'tools/reopen_fixture.c'), '-nostartfiles',
@@ -170,6 +172,8 @@ def main():
 
     def session(mode, rounds):
         env = dict(os.environ, SDL_AUDIODRIVER='dummy', NEO98_KEYMAP='US', NEO98_KMS_OUTPUT='image:640x480')
+        if not native_app.native_x64():
+            env['NEO98_CPU'] = 'unicorn'
         for variable in ('DISPLAY', 'WAYLAND_DISPLAY', 'NEO98_KMS_CARD', 'NEO98_HOST_INPUT'):
             env.pop(variable, None)
         for stale in drive.glob('REOPEN.[TMG]*'):

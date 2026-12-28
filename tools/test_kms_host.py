@@ -125,6 +125,9 @@ def main():
             if not (os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')):
                 print('SKIP busy: no desktop runs; the real screen is not taken over by a test')
                 continue
+            if not any(Path('/dev/dri').glob('card*')):
+                print('SKIP busy: this machine has no graphics card (/dev/dri/card*)')
+                continue
             code, text, folder = run(out, part, ['5:quit=1'], output=None, seconds=10)
             check('busy: the screen of a running desktop is not taken',
                   code == 1 and 'Another program shows the screen' in text and 'Ctrl+Alt+F3' in text)

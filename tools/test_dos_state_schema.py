@@ -4,6 +4,7 @@
 
     build/analysis-venv/bin/python tools/test_dos_state_schema.py
 """
+import platform
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,8 @@ import build_dosbox_pure as core
 # also changes when the states stay readable (core.COMPATIBLE_KEYS).
 REVIEWED = {'darwin': '7730e2d0f87a', 'linux': 'fbe7d185adee'}[sys.platform]
 SOURCES = {'darwin': 'c7445d6a1617', 'linux': 'e52aa02f2b6d'}[sys.platform]
+if sys.platform == 'linux' and platform.machine() == 'aarch64':
+    SOURCES = 'fe57be01cdc0'  # the unwind helper of its own
 
 
 class ArchiveIdentity(unittest.TestCase):

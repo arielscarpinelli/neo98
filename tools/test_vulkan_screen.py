@@ -30,7 +30,7 @@ def main():
     out = ROOT / 'build/vulkan-test'
     out.mkdir(parents=True, exist_ok=True)
     binary = out / 'screen'
-    subprocess.run(['clang++', '-std=c++17', '-O2', '-Wall', str(ROOT / 'tools/test_vulkan_screen.cpp'), *map(str, vulkan_objects()),
+    subprocess.run(['clang++', '-std=c++17', '-O2', '-Wall', '-DNEO98_RUNTIME_CONTENT', str(ROOT / 'tools/test_vulkan_screen.cpp'), *map(str, vulkan_objects()),
                     *flags.stdout.split(), '-lvulkan', '-ldl', '-o', str(binary)],
                    env=neo98.tool_environment(), cwd=ROOT, check=True)
     return subprocess.run([str(binary)]).returncode

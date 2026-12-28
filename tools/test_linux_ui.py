@@ -45,7 +45,7 @@ def main():
     process,stream = launch('desktop',f'0:wait=Notepad;0:waitfile={focused};0:idle=100;10:pbdump={out / "native-copy.txt"};11:menu=quit',
                              '--exe',r'C:\WINDOWS\NOTEPAD.EXE')
     try:
-        child = wait(lambda: next((w for w in x.windows(process.pid) if 'Linux x64' in w['title']),None))
+        child = wait(lambda: next((w for w in x.windows(process.pid) if 'Linux x64' in w['title'] or 'Linux ARM64' in w['title']),None))
         shell = next(w for w in x.windows(process.pid) if w['title']=='Neo98')
         assert child['x']==shell['x'] and shell['y'] < child['y'] < shell['y']+60, (shell,child)
         # The host surface appears before the guest has created its editor.

@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -1852,7 +1853,9 @@ ARCHIVE_PATCHES = dict(PATCHES)
 EXTRA['neo98_resume.h'] = ROOT / 'tools/dosbox_pure_resume.h'
 EXTRA['neo98_resume.inc'] = ROOT / 'tools/dosbox_pure_resume.inc'
 INCLUDED_BY['neo98_resume.inc'] = 'src/cpu/callback.cpp'
-EXTRA['neo98_dynrec_unwind.h'] = ROOT / 'tools/dosbox_pure_dynrec_unwind.h'
+EXTRA['neo98_dynrec_unwind.h'] = ROOT / ('tools/dosbox_pure_dynrec_unwind_linux.h'
+                                         if sys.platform != 'darwin' and platform.machine() in ('aarch64', 'arm64')
+                                         else 'tools/dosbox_pure_dynrec_unwind.h')
 INCLUDED_BY['neo98_dynrec_unwind.h'] = 'src/cpu/core_dynrec.cpp'
 EXPORTS += ['_DBP_Neo98ResumeSize', '_DBP_Neo98ResumeSave', '_DBP_Neo98ResumeLoad', '_DBP_Neo98ResumeLegacySafe']
 
@@ -2238,6 +2241,7 @@ RESUME_COMPAT_EXTRA = {
 COMPATIBLE_KEYS = {
     'e52aa02f2b6d': 'fbe7d185adee', # Linux, 0.2.38
     'c7445d6a1617': '7730e2d0f87a', # macOS, 0.2.38
+    'fe57be01cdc0': 'fbe7d185adee', # Linux ARM64: its own unwind helper, which no state holds
 }
 
 

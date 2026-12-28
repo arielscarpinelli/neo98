@@ -91,17 +91,14 @@ limited to that version. On x64 there is no Unicorn in the package
 
 ## Saved states
 
-The state of a Windows program cannot be saved yet: the build says "cannot save
-Windows programs" and goes on. A saved state holds the frames of Neo98's own
-functions. The calls in them where that can happen were reviewed for ARM64 with
-LLVM 18 and 19 (`arm64=` in `src/state_rules/frames.linux.calls`), but nobody
-has saved and loaded a Windows program there. To try it, build with
+Windows and DOS programs can be saved and loaded. A saved state holds the frames
+of Neo98's own functions; the calls in them where that can happen were reviewed
+for ARM64 with LLVM 18 and 19 (`arm64=` in `src/state_rules/frames.linux.calls`).
+Neo98 is built with a signed `char` there (`-fsigned-char`), as on the other
+platforms: a state tells text from bytes by it.
 
-```sh
-NEO98_ARM64_STATES=1 python3 neo98.py build
-```
-
-and keep a copy of drive C: and of saves you care about.
+Tested on ARM64 Linux with pages of 4 KiB. With the 16 KiB pages of a Raspberry
+Pi 5 it was not tried: keep a copy of drive C: and of saves you care about.
 
 ## What is tested
 

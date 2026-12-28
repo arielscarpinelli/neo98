@@ -477,7 +477,11 @@ unsigned Application::LaunchChild(const unsigned *a,const char *override_applica
     if(!strchr(part,'.')){if(strlen(token)+4>=sizeof token){last_error=206;return 0;}strcat(token,".exe");}
     char path[260]{};unsigned node=0;bool found=false;
     auto candidate=[&](const char*prefix){char text[520];if(prefix&&*prefix)snprintf(text,sizeof text,"%s\\%s",prefix,token);else snprintf(text,sizeof text,"%s",token);if(files.FullPath(text,path))return false;unsigned err=files.store.Lookup(path,node);return !err&&!(files.store.Get(node)->attributes&0x10);};
-    if(strchr(token,'\\')||strchr(token,'/')||strchr(token,':'))found=candidate(nullptr);
+    // An application named by itself is looked for in the current folder only;
+    // the search through the folders is for the name in a command line. The
+    // setup of Windows Installer 2.0 (INSTMSIA.EXE) changes to the folder with
+    // the MSIEXEC.EXE it wants and starts it by its bare name.
+    if(s->application[0]||strchr(token,'\\')||strchr(token,'/')||strchr(token,':'))found=candidate(nullptr);
     else {
         char executable_dir[260];strcpy(executable_dir,modules[0].path);char*slash=strrchr(executable_dir,'\\');if(slash)*slash=0;
         found=candidate(executable_dir)||candidate(nullptr)||candidate("C:\\WINDOWS\\SYSTEM")||candidate("C:\\WINDOWS");
