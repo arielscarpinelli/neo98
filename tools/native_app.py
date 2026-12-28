@@ -884,7 +884,16 @@ def build_kms_host(*, vulkan=None, host_media=None):
     SDL for sound only (tools/neo98_kms.cpp).
 
     host_media: build host media in (with_host_media), as build_host does.
-    vulkan: as build_host, Vulkan unless NEO98_WITH_VULKAN=0."""
+    vulkan: as build_host, Vulkan unless NEO98_WITH_VULKAN=0.
+
+    On the Mac: neo98-host behind a launcher that takes the options of
+    neo98-kms (tools/kms_on_mac.py), for the host tests."""
+    if sys.platform == 'darwin':
+        build_host(host_media=host_media)
+        launcher = ROOT / 'build/native-app/neo98-kms'
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT}/tools/kms_on_mac.py" "$@"\n')
+        launcher.chmod(0o755)
+        return launcher
     if not linux_host():
         raise RuntimeError('neo98-kms is built for Linux')
     if vulkan is None:

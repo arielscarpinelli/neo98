@@ -5252,6 +5252,8 @@ int main(int real_argc, char **real_argv)
         // until a visible top-level window of that class and title exists;
         // waitchild=CLASS|TITLE also searches visible child controls, for
         // wizard pages that keep the same top-level caption throughout.
+        // waitfile=PATH waits until that file of the Mac exists, which a
+        // program under test writes at its end.
         // idle=MS waits until every turn of the last MS
         // milliseconds ended with no runnable thread anywhere, and
         // menu=ITEM runs an item of the menu bar (menu=quit ends the host).
@@ -5288,6 +5290,7 @@ int main(int real_argc, char **real_argv)
                         Step s{strtod(item.c_str(), nullptr), item.substr(colon + 1, equals - colon - 1), 0, 0, "", item};
                         const std::string value = item.substr(equals + 1);
                         if (s.action == "wheel" || s.action == "scroll" || s.action == "shot" || s.action == "type" || s.action == "menu" || s.action == "open" || s.action == "guestopen" || s.action == "pbtext" || s.action == "pbfiles" || s.action == "pbimage" || s.action == "pbdump" || s.action == "button" || s.action == "mask" || s.action == "choose" || s.action == "dock-restore" || s.action == "close" || s.action == "touch" || s.action == "touchcancel" || s.action == "state" || s.action == "wstate") s.path = value;
+                        else if (s.action == "waitfile") s.path = value;
                         else if (s.action == "wait" || s.action == "waitchild") {
                             // wait=x,y,rrggbb waits for a pixel, wait=CLASS|TITLE for a window.
                             char colour[16] = {};
@@ -5313,7 +5316,7 @@ int main(int real_argc, char **real_argv)
             while (running && !state_job.active && !state_start.waiting && !state_start.settling && next_step < steps.size() &&
                    real - paused >= steps[next_step].seconds) {
                 const Step &s = steps[next_step];
-                if (s.action == "wait" || s.action == "waitchild" || s.action == "idle" || s.action == "pixel") {
+                if (s.action == "wait" || s.action == "waitchild" || s.action == "waitfile" || s.action == "idle" || s.action == "pixel") {
                     bool met = false;
                     if (waiting_since < 0) waiting_since = real;
                     if (s.action == "wait" || s.action == "waitchild") {
@@ -5338,6 +5341,9 @@ int main(int real_argc, char **real_argv)
                             };
                             met = find(find, 0, 0);
                         }
+                    } else if (s.action == "waitfile") {
+                        struct stat info;
+                        met = !stat(s.path.c_str(), &info);
                     } else if (s.action == "pixel") {
                         int fw = 800, fh = 600;
                         const auto *frame = frame_pixels(a, fw, fh);

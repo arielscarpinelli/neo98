@@ -14,6 +14,8 @@ sys.path.insert(1, str(Path(__file__).resolve().parent))
 import neo98
 from native_app import ROOT
 import win98_c
+if not sys.platform.startswith('linux'):
+    __import__('test_support').skip('drives the Linux window under X11')
 
 
 def ini(path):
@@ -30,7 +32,7 @@ def main():
     out = ROOT / 'build/native-linux/savestates'
     out.mkdir(parents=True, exist_ok=True)
     source = out / ('source-' + str(os.getpid()))
-    subprocess.run(['cp', '-a', '--reflink=auto', str(pristine), str(source)], check=True)
+    subprocess.run([*__import__('test_support').CLONE, str(pristine), str(source)], check=True)
     (source / win98_c.PRISTINE_MANIFEST).unlink(missing_ok=True)
     game = source / 'SSGAME'
     for part in ('SUB', 'OTHER', 'FIND'):
