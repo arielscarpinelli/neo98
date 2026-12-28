@@ -35,6 +35,7 @@ for Kodi's binary (NEO98_KODI): it listens on NEO98_KODI_PORT after
 NEO98_TEST_KODI_DELAY seconds, logs to NEO98_TEST_KODI_LOG and ends with
 Application.Quit.
 """
+import glob
 import http.server
 import importlib.util
 import json
@@ -513,7 +514,9 @@ def main():
         # NEO98_TEST_WAYLAND_SIZE=WxH: a picture of that size, whatever the
         # size of the screen the compositor configures.
         size = ['--size', os.environ['NEO98_TEST_WAYLAND_SIZE']] if os.environ.get('NEO98_TEST_WAYLAND_SIZE') else []
-        window = subprocess.Popen([os.environ['NEO98_TEST_WAYLAND_CLIENT'], '--colour', os.environ.get('NEO98_TEST_WAYLAND_COLOUR', 'd01010'), *size],
+        # Without a GPU the client draws in shared memory.
+        memory = [] if glob.glob('/dev/dri/renderD*') else ['--shm']
+        window = subprocess.Popen([os.environ['NEO98_TEST_WAYLAND_CLIENT'], '--colour', os.environ.get('NEO98_TEST_WAYLAND_COLOUR', 'd01010'), *size, *memory],
                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
     time.sleep(float(os.environ.get('NEO98_TEST_KODI_DELAY', '0')))
     server = Server(os.environ.get('NEO98_TEST_KODI_LOG'), os.environ.get('NEO98_TEST_KODI_NETFLIX', '1') == '1',

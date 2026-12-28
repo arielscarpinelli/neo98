@@ -18,8 +18,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'tools')]
 
 
 def main():
-    if sys.platform != 'linux' or platform.machine() != 'x86_64':
-        print('SKIP: the Vulkan host requires Linux x64')
+    if sys.platform != 'linux' or platform.machine() not in ('x86_64', 'aarch64'):
+        print('SKIP: the Vulkan host requires Linux x64 or ARM64')
         return 77
     import neo98
     from native_app import vulkan_objects

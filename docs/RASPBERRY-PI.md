@@ -60,6 +60,10 @@ programs to ARM64, Unicorn runs 16-bit ones. `tools/native_app.py` keeps the two
 questions apart: `linux_host()` is about the system around Neo98, `native_x64()`
 about a processor that runs x86 code itself.
 
+Direct3D, OpenGL and Glide draw on the Pi's GPU through Mesa's V3DV driver. It
+has no 32-bit depth buffer with a stencil, so `tools/host_vulkan.cpp` takes a
+24-bit one there. `NEO98_VULKAN_DEPTH=24` does the same on another computer.
+
 What the FEX provider (`tools/host_fex_cpu.cpp`) needs of the system is in
 `tools/host_fex_platform.h`:
 
@@ -108,7 +112,10 @@ under QEMU's Cortex-A72 with a 4 KiB kernel and its Cortex-A76 with a 16 KiB one
 
 ## What is not tested
 
-- A real Raspberry Pi: speed, its Vulkan driver, sound and game controllers.
+- A real Raspberry Pi: speed, its Vulkan driver, sound and game controllers. That
+  the GPU has what Neo98 needs was read in the source of Mesa 25.0; the renderer
+  itself ran on ARM64 with Mesa's software driver, with the same 24-bit depth
+  buffer (`tools/test_vulkan.py`).
 - The windows of Neo98 with the 16 KiB kernel of a Raspberry Pi 5; only the
   engines ran with such pages. If something fails there, try the 4 KiB one:
   `kernel=kernel8.img` in `/boot/firmware/config.txt`.

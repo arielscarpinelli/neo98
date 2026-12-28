@@ -3585,6 +3585,15 @@ void Application::DirectGate(unsigned address)
         cpu->Stop();
         return;
     }
+    // The call is made once more (GateAccessViolation: its handler brought the
+    // page). Inside the engine an EIP that still names the gate means that
+    // nothing served it, and FEX would run the byte that stands there; Step
+    // enters the gate anew.
+    if (Register(Reg::Eip) == address)
+    {
+        cpu->Stop();
+        return;
+    }
     // Step, up to the Run of the engine. A sleep the call left behind is
     // slept there, outside the engine.
     const bool late = TurnOver(true), used_up = slice_stop || (late && TurnOver(false));
