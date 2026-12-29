@@ -111,6 +111,12 @@ def main():
         if target.startswith('linux-'):
             from native_app import build_kms_host
             print(f'KMS host: {build_kms_host(vulkan=gpu == "vulkan")}', flush=True)
+            if gpu == 'vulkan':
+                from build_shaderc import usable
+                if not usable():
+                    print('Direct3D runs without pixel and vertex shaders: libshaderc.so.1 is missing or does not '
+                          'load (the package of Debian 12 does not). python3 tools/build_shaderc.py builds one.',
+                          file=sys.stderr, flush=True)
         return 0
     folder = win98_c.require()
     drives = []
