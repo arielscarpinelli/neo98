@@ -21,6 +21,7 @@
 #include <xf86drmMode.h>
 #include <drm_fourcc.h>
 #include <gbm.h>
+#include "mode.h"
 namespace HostKms
 {
 // A picture to draw into: 0x00RRGGBB, `stride` pixels from row to row.
@@ -196,7 +197,8 @@ inline std::vector<unsigned long long> PlaneLayouts(int fd, uint32_t crtc)
 }
 
 // The screen through DRM/KMS: NEO98 is DRM master, finds a connected output,
-// sets its preferred mode (NEO98_KMS_MODE=WIDTHxHEIGHT chooses another) and
+// sets its preferred mode, or a faster one where that has less than 50 Hz
+// (tools/host_kms/mode.h; NEO98_KMS_MODE=WIDTHxHEIGHT chooses another), and
 // flips between two dumb buffers. NEO98_KMS_CARD names the card.
 class Drm final : public Output
 {
@@ -258,12 +260,16 @@ class Drm final : public Output
             drmModeConnector *c = drmModeGetConnector(fd, resources->connectors[i]);
             if (!c) continue;
             if (c->connection != DRM_MODE_CONNECTED || !c->count_modes) { drmModeFreeConnector(c); continue; }
-            int pick = 0;
+            std::vector<ScreenMode> modes;
             for (int m = 0; m < c->count_modes; ++m)
             {
-                if (want_w && c->modes[m].hdisplay == want_w && c->modes[m].vdisplay == want_h) { pick = m; break; }
-                if (!want_w && (c->modes[m].type & DRM_MODE_TYPE_PREFERRED)) { pick = m; break; }
+                const auto &x = c->modes[m];
+                const double total = double(x.htotal) * x.vtotal;
+                modes.push_back({x.hdisplay, x.vdisplay, total > 0 ? x.clock * 1000.0 / total : 60.0,
+                                 (x.type & DRM_MODE_TYPE_PREFERRED) != 0, (x.type & DRM_MODE_TYPE_USERDEF) != 0,
+                                 (x.flags & DRM_MODE_FLAG_INTERLACE) != 0});
             }
+            const unsigned pick = PickMode(modes, want_w, want_h);
             mode = c->modes[pick];
             for (int e = 0; e < c->count_encoders && !crtc; ++e)
             {
