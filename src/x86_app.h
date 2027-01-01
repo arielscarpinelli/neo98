@@ -632,6 +632,9 @@ private:
     void InitializeInterruptTable();
     bool ChangedInterruptHandler(unsigned vector);
     bool Ring0Instruction();
+    // What the VMM makes of an instruction a Win32 program may not carry out.
+    enum class SystemInstructionResult { Other, PassedOver, Fault };
+    SystemInstructionResult SystemInstruction();
     // Port input of the guest, src/x86_app.cpp. The refresh rate is the one the
     // display driver of this port reports for its modes.
     PcVga::Device *vga = nullptr;
