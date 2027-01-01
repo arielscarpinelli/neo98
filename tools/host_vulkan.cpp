@@ -99,6 +99,7 @@ struct Batch
     VkFence fence = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
     std::unordered_map<std::string, VkDescriptorSet> descriptor_sets;
+    std::string descriptor_key;   // of the last draw; keeps its memory
     // One for each buffer that holds a Transform, and the last one written.
     std::map<VkBuffer, VkDescriptorSet> transform_sets;
     Slice transform_at;
@@ -1298,7 +1299,8 @@ class Vulkan final : public Gpu::Backend, private Batch
         u.flags[0] = state.render[28];
         u.w_range = {{state.w_near, state.w_far > state.w_near ? state.w_far : state.w_near + 1, 0, 0}};
         const size_t uniform_size = glide ? sizeof *glide : sizeof u;
-        std::string key;
+        auto &key = descriptor_key;
+        key.clear();
         auto append = [&](const void *data, size_t size)
         { key.append(static_cast<const char *>(data), size); };
         const unsigned kind[] = {unsigned(glide != nullptr), unsigned(state.vertex_shader.tokens != nullptr),
@@ -1394,7 +1396,7 @@ class Vulkan final : public Gpu::Backend, private Batch
                 vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
             }
         }
-        descriptor_sets.emplace(std::move(key), set);
+        descriptor_sets.emplace(key, set);
         ++descriptor_count;
         return set;
     }
