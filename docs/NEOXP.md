@@ -243,3 +243,65 @@ Left out, and needed later:
   (see above).
 - The gaps of phase 1 and 2 in file views, security, hive files,
   `NtNotifyChangeKey`, server views and FPU contexts.
+
+## Phase 4
+
+The original Setup installs Windows XP, and the installed Windows is used in a
+window:
+
+```sh
+python tools/nt_textmode.py --iso XP.iso                       # lays out the disk, build/xp-setup/c
+build/analysis-venv/bin/python tools/nt_install.py --key-file FILE --accept-eula --name NAME --computer NAME --time-zone 85 --blank-password
+build/analysis-venv/bin/python tools/nt_window.py --disk build/xp-setup/c
+build/analysis-venv/bin/python tools/test_nt_desktop.py --disk FOLDER
+```
+
+Whoever installs brings a disc and a product key. The key goes from the file to
+the answers on the installed disk and is not shown. Activation is left to
+Windows: nothing here changes or answers for it. The first start goes through
+the welcome wizard; the test needs a disk on which that is done.
+
+How it works:
+
+- The text mode half of Setup is `tools/nt_textmode.py`. It reads TXTSETUP.SIF
+  for the files, the folders, the language and the keyboard. The graphical half
+  is the original SETUP.EXE.
+- WINLOGON, LSASS, SERVICES, RPC, DCOM, the theme service and Explorer are the
+  original ones. The kernel has tokens and reads access lists, as RPCSS does not
+  let anybody in on a made-up answer.
+- The turn of a thread ends after 15 ms as well as after its blocks: one that
+  only calls the system would never let another run.
+- An ended process gives back its processor and its memory. Setup starts
+  well over a hundred of them, more than there are processors to hand out.
+- Hidden, system and read-only are kept in the extended attribute
+  `user.neoxp.attributes` of the host's file.
+- The window runs in the first thread of the host and the kernel in another.
+  They share a queue of input and the memory of the screen.
+- FEX patch 0021 decodes opcode 82h, an alias of 80h. Patch 0022 keeps loads
+  whose value nobody uses, because they may fault, and `faultload` in
+  `tools/build_unicorn_host.py` does the same for Unicorn.
+
+### Result: the desktop with Luna
+
+Setup takes about 5 minutes on an Apple silicon Mac, a start to the desktop 35
+to 40 seconds. 3D Pinball can be played, and Turn Off Computer ends the machine.
+The desktop test passes on FEX; the tests of the phases before it pass on FEX
+and on Unicorn.
+
+Of 12 seconds of the start, the main thread was asleep for 16 %, and choosing
+and waking threads took about 2 %. The rest goes mostly to translating code and
+to signals of the host (17 %). Threads of the host for each thread of Windows
+would therefore not make the start faster; fewer signals and translated code
+that is kept between starts would.
+
+Left out, and needed later:
+
+- Linux. Nothing was run there yet, and on x64 there is still no engine for
+  kernel code (see phase 3).
+- Setup cannot prepare the network, and there is no network and no sound.
+- `NtLoadDriver`. Nobody is told of changes in folders or keys, so Explorer does
+  not show new files by itself.
+- Access lists are read where a service asks for a check. The kernel's own
+  objects, files and keys are still open to everybody.
+- The window sends the keys of an American keyboard.
+- Priorities of threads.
