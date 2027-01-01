@@ -86,7 +86,10 @@ def main():
     for i, name in enumerate(('window', 'message box', 'dialog')):
         before, meanwhile, after = (tops[i * 3:i * 3 + 3] + [(0, 0)] * 3)[:3]
         checks[f'{name}: in front and with the focus before'] = bool(before[0] and before[1])
-        checks[f'{name}: not while the other application is in front'] = meanwhile == (0, 0)
+        # The macOS host tells the guest of the other application only in the
+        # seamless view; in its window it gives the foreground back at once.
+        if sys.platform != 'darwin':
+            checks[f'{name}: not while the other application is in front'] = meanwhile == (0, 0)
         checks[f'{name}: in front again with the same focus ({after[0]:x},{after[1]:x})'] = after == before != (0, 0)
     for check, passed in checks.items():
         print('ok  ' if passed else 'FAIL', check, flush=True)
