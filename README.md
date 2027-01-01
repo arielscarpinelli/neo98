@@ -163,7 +163,7 @@ python3 neo98.py app
 
 This builds `build/Neo98.app`. The first build fetches and compiles a few dependencies, so give it some time. The app you build installs Windows with `cabextract` and `nasm`; `qemu`, `mtools` and `tesseract` are for the setup in a virtual machine.
 
-The steps are the same on an Intel Mac. Homebrew may have to compile the packages itself there, which can take hours. If you have Anaconda, take it out of the path before the build, because its linker cannot read the current macOS SDK:
+The steps are the same on an Intel Mac. If you have Anaconda, take it out of the path before the build, because its linker cannot read the current macOS SDK:
 
 ```sh
 export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v anaconda | paste -sd: -)
