@@ -11,13 +11,19 @@
 int main(int count, char **arguments)
 {
     Nt::Kernel::Options options;
-    const char *screen = nullptr;
+    const char *screen = nullptr, *script = nullptr;
     int at = 1;
     for (; at < count && !strncmp(arguments[at], "--", 2); ++at)
         if (!strcmp(arguments[at], "--trace"))
             options.trace = true;
         else if (!strcmp(arguments[at], "--screen") && at + 1 < count)
             screen = arguments[++at];
+        else if (!strcmp(arguments[at], "--script") && at + 1 < count)
+            script = arguments[++at];
+        else if (!strcmp(arguments[at], "--userinit") && at + 1 < count)
+            options.userinit = arguments[++at];
+        else if (!strcmp(arguments[at], "--blocks") && at + 1 < count)    // where the engine reports them: Unicorn
+            options.blocks = unsigned(strtoul(arguments[++at], nullptr, 16));
         else if (!strcmp(arguments[at], "--system"))
             options.system = true;
         else if (!strcmp(arguments[at], "--win32k"))
@@ -26,7 +32,7 @@ int main(int count, char **arguments)
             options.limit = strtoull(arguments[++at], nullptr, 0);
     if (count - at < 2)
     {
-        fprintf(stderr, "nt-run [--trace] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
+        fprintf(stderr, "nt-run [--userinit PROGRAM] [--script FILE] [--trace] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
         return 125;
     }
     options.drive_c = arguments[at];
@@ -38,6 +44,11 @@ int main(int count, char **arguments)
     options.log = [](const std::string &text) { fprintf(stderr, "| %s\n", text.c_str()); };
     const auto start = std::chrono::steady_clock::now();
     Nt::Kernel kernel(options);
+    if (script && !kernel.LoadScript(script))
+    {
+        fprintf(stderr, "%s holds no steps\n", script);
+        return 125;
+    }
     const bool good = kernel.Run();
     if (screen && !kernel.SaveScreen(screen))
         puts("| nothing was ever shown on the screen");

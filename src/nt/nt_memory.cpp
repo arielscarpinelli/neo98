@@ -211,8 +211,7 @@ unsigned AddressSpace::Protect(unsigned &base, unsigned &size, unsigned protect,
         if (!region->pages[(at - region->base) / PageSize])
             return NotCommitted;
     old = region->pages[(start - region->base) / PageSize];
-    for (unsigned at = start; at < end; at += PageSize)
-        SetPage(at, protect);
+    SetPage(start, protect, unsigned(end - start));
     base = start;
     size = unsigned(end - start);
     return Success;
@@ -273,15 +272,29 @@ unsigned AddressSpace::Rights(unsigned address)
     const Region *region = Find(address);
     return region ? region->pages[(address - region->base) / PageSize] : 0;
 }
-void AddressSpace::SetPage(unsigned address, unsigned protect)
+void AddressSpace::SetPage(unsigned address, unsigned protect, unsigned size)
 {
     Region *region = Find(address);
     if (!region)
         return;
-    unsigned &rights = region->pages[(address - region->base) / PageSize];
-    if (CpuRights(rights) != CpuRights(protect))
-        cpu.Protect(address & ~(PageSize - 1), PageSize, CpuRights(protect));
-    rights = protect;
+    // Runs go to the processor in one call: each call costs Unicorn the more,
+    // the more pieces the memory is in.
+    const unsigned first = address & ~(PageSize - 1);
+    unsigned from = first;
+    for (unsigned at = first;; at += PageSize)
+    {
+        const bool end = at - first >= size;
+        unsigned *rights = end ? nullptr : &region->pages[(at - region->base) / PageSize];
+        if (end || CpuRights(*rights) == CpuRights(protect))
+        {
+            if (at != from)
+                cpu.Protect(from, at - from, CpuRights(protect));
+            from = at + PageSize;
+        }
+        if (end)
+            return;
+        *rights = protect;
+    }
 }
 bool AddressSpace::Check(unsigned address, unsigned size, unsigned need)
 {

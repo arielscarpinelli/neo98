@@ -8,6 +8,7 @@
 // touches the state of the system, a trap instruction is laid over its entry,
 // so calls from drivers and from inside NTOSKRNL.EXE both come here.
 #include "nt_kernel.h"
+#include <strings.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -360,8 +361,8 @@ void Kernel::CallDriverService(Thread &thread, unsigned number, unsigned argumen
             call();
         });
     };
-    if (system->Get<unsigned>(process + 0x130))
-        return thread_first(Success);
+    // Every time: CSRSS may have made the structure of the process already, and
+    // WIN32K.SYS answers 4000001Bh for a process it has finished with.
     CallGuest(thread, callouts[0], {process, 1}, thread_first);
 }
 std::shared_ptr<Thread> Kernel::NewSystemThread(Process &owner, std::function<void(Thread &)> start)

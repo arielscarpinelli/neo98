@@ -84,6 +84,9 @@ void Kernel::StartRegistry()
         const auto *bytes = reinterpret_cast<const unsigned char *>(text.c_str());
         return std::vector<unsigned char>(bytes, bytes + text.size() * 2 + 2);
     };
+    if (!options.userinit.empty())
+        make({u"MACHINE", u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion", u"Winlogon"})
+            ->SetValue(u"Userinit", 1, text_of({options.userinit.begin(), options.userinit.end()}));
     // What the start of a computer finds out about it.
     const auto machine = make({u"MACHINE", u"HARDWARE", u"DESCRIPTION", u"System"});
     machine->SetValue(u"Identifier", 1, text_of(u"AT/AT COMPATIBLE"));

@@ -8,7 +8,7 @@
 #include <cstring>
 namespace Nt
 {
-enum : unsigned { RequestType = 1, ReplyType = 2, Datagram = 3, ConnectionRequest = 10 };
+enum : unsigned { RequestType = 1, ReplyType = 2, Datagram = 3, ClientDied = 6, ConnectionRequest = 10 };
 struct Header    // PORT_MESSAGE
 {
     unsigned short data, total, type, data_offset;
@@ -278,6 +278,33 @@ unsigned Kernel::XLpcRequestWaitReplyPort(Thread &thread, const unsigned *a)
 {
     const auto object = FromBody(a[0]);
     return object && object->kind == Kind::Port ? SendAndWait(thread, std::static_pointer_cast<Port>(object), a[1], a[2]) : unsigned(InvalidHandle);
+}
+unsigned Kernel::NtRegisterThreadTerminatePort(Thread &thread, const unsigned *a)
+{
+    unsigned status;
+    const auto port = Get<Port>(a[0], Kind::Port, status);
+    if (port)
+        thread.end_ports.push_back(port);
+    return status;
+}
+void Kernel::TellPorts(Thread &thread)
+{
+    // LPC_CLIENT_DIED with the time the thread was made, from which CSRSS
+    // knows it even when its number is used again.
+    for (const auto &port : thread.end_ports)
+    {
+        const auto peer = port->peer.lock();
+        if (port->server && !peer)
+            continue;
+        Letter letter;
+        letter.bytes.resize(sizeof(Header) + 8);
+        Header &head = HeadOf(letter.bytes);
+        head = {8, (unsigned short)(sizeof(Header) + 8), ClientDied, 0, thread.process->id, thread.id, ++next_message, 0};
+        memcpy(letter.bytes.data() + sizeof(Header), &thread.created, 8);
+        letter.context = peer ? peer->context : 0;
+        (port->server ? port->server : port)->queue.push_back(std::move(letter));
+    }
+    thread.end_ports.clear();
 }
 unsigned Kernel::NtImpersonateClientOfPort(Thread &, const unsigned *) { return Success; }    // all are the system
 std::shared_ptr<Thread> Kernel::ThreadById(unsigned id)

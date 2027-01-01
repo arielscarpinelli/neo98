@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "nt_system.h"
+#include <algorithm>
 #include <cstring>
 namespace Nt
 {

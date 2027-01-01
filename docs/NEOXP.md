@@ -34,8 +34,8 @@ Microsoft is not used. Activation is not bypassed.
 | 1 | Services, memory, objects, threads, exceptions, files, registry | a program that uses NTDLL alone runs and ends |
 | 2 | LPC, SMSS, CSRSS, WIN32K.SYS, a frame buffer | WIN32K.SYS starts and draws |
 | 3 | Input, fonts, child processes, console | Notepad and CMD can be used |
-| 4 | WINLOGON, LSASS, SERVICES, RPC, Explorer | logon and desktop |
-| 5 | Direct3D, sound, network | a 3D game with sound |
+| 4 | WINLOGON, LSASS, SERVICES, RPC, themes, Explorer | logon and desktop, with the Luna theme |
+| 5 | Direct3D, OpenGL, Glide, sound, network | 3DMark03 runs, and Descent 3 with Glide and with OpenGL, with sound |
 | 6 | Setup, seamless mode, packages | an app to install |
 
 Two games are the yardsticks:
@@ -180,17 +180,66 @@ SMSS makes its directories, links and known DLLs and loads WIN32K.SYS. It starts
 CSRSS, whose WINSRV brings up the window manager. FRAMEBUF.DLL sets 640 by 480
 by 32, and WIN32K.SYS fills the screen with the desktop's color of the disc's
 registry, 58 110 165. CSRSS and SMSS then find each other through ports, and
-SMSS looks for WINLOGON.EXE. It is not on the disk of the test, so SMSS ends
+SMSS looks for WINLOGON.EXE. The test hides it, so SMSS ends
 with the error Windows ends with, c000021a. That is about 8600 calls in 0.6 s
 on FEX and 1.5 s on Unicorn.
 
 Left out, and needed later:
 
-- Nothing but the background is drawn yet: no window, no text, no pointer.
-- The end of a process or a thread is not told to WIN32K.SYS.
-- Input, and the plug and play notices WIN32K.SYS waits for.
+- Nothing but the background is drawn yet: no window, no text, no pointer,
+  no input (phase 3).
 - A server port cannot give a view of its own section to a client yet.
 - Everything runs as the system, and every access is granted.
 - `NtNotifyChangeKey` never reports a change.
 - Real hive files. The gaps of phase 1 in file views, FPU contexts and keyed
   events are still there.
+
+## Phase 3
+
+Programs of Windows XP start from the disk of the test, and can be used:
+
+```sh
+build/analysis-venv/bin/python tools/test_nt_gui.py            # or the name of a case: notepad, cmd, ...
+NEO98_CPU=unicorn build/analysis-venv/bin/python tools/test_nt_gui.py
+```
+
+There is no logon yet. `tools/nt_logon.c` stands in for WINLOGON.EXE: it makes
+the window station and the desktops and starts the program the registry names
+as Userinit. `nt-run --userinit PROGRAM` names another one, and `--script FILE`
+types, moves the mouse, clicks and saves pictures at given times.
+
+How it works:
+
+- The keyboard and the mouse are native devices under the names of the class
+  drivers, which WIN32K.SYS opens and reads itself.
+- WIN32K.SYS is told of every process and thread with windows, and of its end.
+  Only the thread itself can run that code, so one that is to end is woken and
+  leaves when it stands in user mode. Ports it registered get
+  LPC_CLIENT_DIED, by which CSRSS lets go of it.
+- The console is the original one, in WINSRV.DLL inside CSRSS.
+- A stack grows inside the fault hook, in the middle of the instruction. To
+  stop there and start the instruction anew is wrong on FEX: at a fault the
+  registers need not hold yet what earlier instructions of the block did. After
+  `sub esp, eax; push ebx` a function lost its frame that way.
+
+### Result: Notepad, Calculator, Minesweeper and CMD work
+
+Drawn by the original USER32, GDI32 and WIN32K.SYS, with text, menus and the
+pointer. CMD lists folders, writes files, hands a redirected file to a child
+and starts Notepad. The demo of The Incredible Machine 3 starts from CMD and
+answers to clicks up to its main menu; no puzzle was played, and it has no
+sound. The checks pass on FEX and on Unicorn, on macOS.
+
+Left out, and needed later:
+
+- Linux. Nothing of NeoXP was run there yet. On ARM64 it has the same two
+  engines. On x64 neither is built, the tests are skipped, and NeoXP has no
+  engine for kernel code.
+- The themed look. The theme service comes with phase 4; until then windows
+  have the classic look.
+- Pipes, so `dir | more` does not work.
+- No service control manager: programs that ask for it are told it is absent.
+- The registers at a fault that a program handles and resumes from, on FEX
+  (see above).
+- The gaps of phase 1 and 2 in file views, security, hive files,
+  `NtNotifyChangeKey`, server views and FPU contexts.

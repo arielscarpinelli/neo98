@@ -20,6 +20,22 @@ SYSTEM32 = ('NTDLL.DLL', 'C_1252.NLS', 'C_437.NLS', 'L_INTL.NLS', 'LOCALE.NLS', 
             'SORTTBLS.NLS', 'CTYPE.NLS', 'NTOSKRNL.EXE', 'WIN32K.SYS', 'SMSS.EXE', 'CSRSS.EXE', 'CSRSRV.DLL', 'BASESRV.DLL',
             'WINSRV.DLL', 'KERNEL32.DLL', 'USER32.DLL', 'GDI32.DLL', 'FRAMEBUF.DLL')
 DRIVERS = ('DXG.SYS', 'DXGTHK.SYS')
+# What programs with windows and CMD use, and the programs themselves.
+PROGRAMS = ('ADVAPI32.DLL', 'RPCRT4.DLL', 'SECUR32.DLL', 'MSVCRT.DLL', 'COMCTL32.DLL', 'COMDLG32.DLL', 'SHELL32.DLL', 'SHLWAPI.DLL',
+            'WINSPOOL.DRV', 'IMM32.DLL', 'LPK.DLL', 'USP10.DLL', 'VERSION.DLL', 'OLE32.DLL', 'OLEAUT32.DLL', 'UXTHEME.DLL',
+            'MSCTF.DLL', 'SXS.DLL', 'APPHELP.DLL', 'WINMM.DLL', 'MSVCRT40.DLL', 'KBDUS.DLL', 'CONIME.EXE', 'CMD.EXE', 'NOTEPAD.EXE',
+            'WINMINE.EXE', 'CALC.EXE', 'SOL.EXE', 'CARDS.DLL')
+FONTS = ('VGASYS.FON', 'VGAFIX.FON', 'VGAOEM.FON', 'SSERIFE.FON', 'SERIFE.FON', 'COURE.FON', 'SMALLE.FON', 'DOSAPP.FON', 'MARLETT.TTF',
+         'MICROSS.TTF', 'TAHOMA.TTF', 'TAHOMABD.TTF', 'ARIAL.TTF', 'ARIALBD.TTF', 'COUR.TTF', 'LUCON.TTF', 'TIMES.TTF', 'SYMBOL.TTF')
+
+# Side by side assemblies: folder on the disc, files, name and version. The
+# last part of a name is a hash over the rest, as CSRSS looks for it.
+CONTROLS = '6595b64144ccf1df_6.0.2600.5512_x-ww_35d4ce83'
+ASSEMBLIES = {
+    'I386/ASMS/60/MSFT/WINDOWS/COMMON/CONTROLS/CONTROLS.MAN': f'Manifests/x86_Microsoft.Windows.Common-Controls_{CONTROLS}.Manifest',
+    'I386/ASMS/60/MSFT/WINDOWS/COMMON/CONTROLS/COMCTL32.DL_': f'x86_Microsoft.Windows.Common-Controls_{CONTROLS}/comctl32.dll',
+    'I386/ASMS/60/POLICY/60/COMCTL/COMCTL.MAN':
+        'Policies/x86_policy.6.0.Microsoft.Windows.Common-Controls_6595b64144ccf1df_x-ww_5ddad775/6.0.2600.5512.Policy'}
 
 
 def unpack(archive, names, folder):
@@ -36,16 +52,30 @@ def fill(iso, disk=DISK):
     system.mkdir(parents=True, exist_ok=True)
     (disk / 'WINDOWS/TEMP').mkdir(exist_ok=True)
     (system / 'drivers').mkdir(exist_ok=True)
+    (disk / 'WINDOWS/Fonts').mkdir(exist_ok=True)
     places = {name: system / name.lower() for name in SYSTEM32} | {name: system / 'drivers' / name.lower() for name in DRIVERS}
+    places |= {name: system / name.lower() for name in PROGRAMS} | {name: disk / 'WINDOWS/Fonts' / name.lower() for name in FONTS}
     wanted = [name for name, place in places.items() if not place.exists()]
     registry = system / 'config/neoxp.registry'
     if not registry.exists():
         with tempfile.TemporaryDirectory() as temporary:
             files = unpack(iso, ['I386/' + name for name in nt_hive.FILES], temporary)
             nt_hive.make({name: files[name].read_bytes() for name in nt_hive.FILES}, registry)
-    if not wanted:
-        return []
     missing = []
+    for source, target in ASSEMBLIES.items():
+        place = disk / 'WINDOWS/WinSxS' / target
+        if not place.exists():
+            place.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory() as temporary:
+                file = next(iter(unpack(iso, [source], Path(temporary) / 'disc').values()), None)
+                if file and source.endswith('_'):
+                    file = next(iter(unpack(file, [], Path(temporary) / 'file').values()), None)
+                if file:
+                    shutil.copyfile(file, place)
+                else:
+                    missing.append(source)
+    if not wanted:
+        return missing
     with tempfile.TemporaryDirectory() as temporary:
         names = [folder + name for file in wanted for folder in ('I386/', 'I386/SYSTEM32/') for name in (file, file[:-1] + '_')]
         files = unpack(iso, names, Path(temporary) / 'disc')

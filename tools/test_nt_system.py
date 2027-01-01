@@ -8,7 +8,7 @@
 
 Starts SMSS.EXE as Windows does. It loads WIN32K.SYS, which takes the screen
 and paints the desktop, starts CSRSS.EXE, talks to it through ports, and looks
-for WINLOGON.EXE, which is not on the disk of the test: there the run ends.
+for WINLOGON.EXE, which this test hides: there the run ends.
 Without the files of a Windows XP disc the test is skipped.
 """
 if __name__ == '__main__':
@@ -19,6 +19,7 @@ if __name__ == '__main__':
         _sys.exit(77)
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,19 @@ import test_nt_probe  # noqa: E402
 DESKTOP = bytes((165, 110, 58))    # blue, green, red
 
 
+def without_winlogon(disk, folder):
+    """The same disk through links, without the stand-in test_nt_gui.py puts there."""
+    for path in disk.iterdir():
+        if path.name.upper() != 'WINDOWS':
+            (folder / path.name).symlink_to(path.resolve())
+    for place in ('WINDOWS', 'WINDOWS/system32'):
+        (folder / place).mkdir()
+        for path in (disk / place).iterdir():
+            if path.name.lower() not in ('system32', 'winlogon.exe'):
+                (folder / place / path.name).symlink_to(path.resolve())
+    return folder
+
+
 def main():
     disk = nt_disk.DISK
     system = disk / 'WINDOWS/system32'
@@ -40,9 +54,10 @@ def main():
     runner = test_nt_probe.build_runner(neo98.tool_environment())
     picture = runner.parent / 'screen.bmp'
     picture.unlink(missing_ok=True)
-    command = [str(runner), *(argument for argument in sys.argv[1:] if argument == '--trace'), '--system', '--limit', '3000000',
-               '--screen', str(picture), str(disk), 'C:\\WINDOWS\\system32\\smss.exe']
-    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    with tempfile.TemporaryDirectory() as folder:
+        command = [str(runner), *(argument for argument in sys.argv[1:] if argument == '--trace'), '--system', '--limit', '3000000',
+                   '--screen', str(picture), str(without_winlogon(disk, Path(folder))), 'C:\\WINDOWS\\system32\\smss.exe']
+        result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
     print(result.stdout, end='')
     pixels = picture.read_bytes()[54:] if picture.exists() else b''
     checks = {

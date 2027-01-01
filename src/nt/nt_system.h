@@ -3,6 +3,7 @@
 // memory carries it, so the kernel reads and writes it in place.
 #pragma once
 #include "nt_memory.h"
+#include <cstring>
 namespace Nt
 {
 class SystemSpace

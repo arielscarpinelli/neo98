@@ -132,6 +132,9 @@ def defaults(out):
     put(CONTROL + r'\Nls\Locale', **{'': '00000409'})
     put(VERSION, CurrentVersion='5.1', CurrentBuildNumber='2600', CSDVersion='Service Pack 3', SystemRoot='C:\\WINDOWS',
         ProductName='Microsoft Windows XP', PathName='C:\\WINDOWS')
+    # Setup is over. Until then CSRSS passes over the policies of side by side
+    # assemblies and WINLOGON.EXE starts Setup.
+    put(CONTROL.split(r'\CurrentControlSet')[0] + r'\Setup', SystemSetupInProgress=0, SetupType=0, CmdLine='')
 
 
 def make(files, target):

@@ -47,6 +47,8 @@ std::shared_ptr<Image> Image::Parse(std::vector<unsigned char> data, const std::
                         At<unsigned>(b, at + 16), At<unsigned>(b, at + 36)};
         if (!section.size)
             section.size = section.raw;
+        if (!section.offset)    // no place in the file, whatever size it names: zeros (.bss of older linkers)
+            section.raw = 0;
         // Drivers are laid out in the file as in memory, across page borders.
         if (((section.rva & 0xfff) && section.rva != section.offset) || section.rva > image->size || section.size > image->size - section.rva ||
             (section.raw && (section.offset > b.size() || section.raw > b.size() - section.offset)))
@@ -85,6 +87,7 @@ unsigned Image::Map(AddressSpace &space, unsigned &address) const
         if (const unsigned count = std::min(section.raw, (section.size + 0xfff) & ~0xfffu))
             space.cpu.Write(at + section.rva, bytes.data() + section.offset, count);
     space.cpu.InvalidateCode(at, size);
+    unsigned from = 0, before = 0;
     for (unsigned page = 0; page < size; page += 0x1000)
     {
         unsigned rights = page < ((headers + 0xfff) & ~0xfffu) ? Page::ReadOnly : Page::NoAccess;
@@ -95,8 +98,14 @@ unsigned Image::Map(AddressSpace &space, unsigned &address) const
                 rights = execute ? write ? Page::ExecuteWriteCopy : Page::ExecuteRead
                                  : write ? Page::WriteCopy : Page::ReadOnly;
             }
-        space.SetPage(at + page, rights);
+        if (page && rights != before)
+        {
+            space.SetPage(at + from, before, page - from);
+            from = page;
+        }
+        before = rights;
     }
+    space.SetPage(at + from, before, size - from);
     address = at;
     return at == base ? Success : ImageNotAtBase;
 }

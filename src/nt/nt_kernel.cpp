@@ -2,6 +2,7 @@
 // The start of a process, the turns of its threads, traps and exceptions.
 // The services are in nt_services.cpp and nt_files.cpp.
 #include "nt_kernel.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstring>
@@ -29,7 +30,7 @@ unsigned long long InterruptTime()
     // A machine that has just started is some seconds old at its first program.
     return 100000000ull + duration_cast<nanoseconds>(steady_clock::now() - start).count() / 100;
 }
-static std::string Format(const char *format, ...)
+std::string Format(const char *format, ...)
 {
     char text[512];
     va_list list;
@@ -79,6 +80,11 @@ void Kernel::OnInterrupt(X86::Cpu &cpu, unsigned number, void *context)
 bool Kernel::OnFault(X86::Cpu &, unsigned kind, unsigned address, unsigned, void *context)
 {
     auto &kernel = *static_cast<Kernel *>(context);
+    // A stack grows here, in the middle of the instruction, which then goes on.
+    // To start it anew afterwards is not the same: at a fault FEX has not
+    // always written back what the instructions before it did to a register.
+    if (kernel.current && (kernel.memory->Rights(address) & Page::Guard) && kernel.GrowStack(*kernel.current, address))
+        return true;
     kernel.faulted = true;
     kernel.fault_kind = kind;
     kernel.fault_address = address;
@@ -92,9 +98,18 @@ void Kernel::OnBudget(X86::Cpu &cpu, unsigned address, void *context)
     kernel.slice_over = true;
     cpu.Stop();
 }
-void Kernel::OnBlock(X86::Cpu &cpu, unsigned, void *context)
+void Kernel::OnBlock(X86::Cpu &cpu, unsigned address, void *context)
 {
     auto &kernel = *static_cast<Kernel *>(context);
+    if (kernel.options.blocks == 1)
+    {
+        kernel.last_blocks[kernel.logged_blocks++ % kernel.last_blocks.size()] = address;
+    }
+    else if (kernel.options.blocks && (kernel.logged_blocks || address == kernel.options.blocks) && kernel.logged_blocks < 6000)
+    {
+        ++kernel.logged_blocks;
+        kernel.Log(Format("block %08x eax %08x", address, kernel.Get(Reg::Eax)));
+    }
     if (kernel.blocks-- > 0)
         return;
     kernel.slice_over = true;
@@ -267,6 +282,8 @@ bool Kernel::Start()
     shared[0x268] = 1;
     memcpy(shared + 0x26c, &major, 4);
     memcpy(shared + 0x270, &minor, 4);
+    const unsigned pages = 0x1ff7c;    // as SystemBasicInformation says
+    memcpy(shared + 0x2e8, &pages, 4);
     for (unsigned feature : {2u, 3u, 6u, 8u, 10u})    // CMPXCHG8B, MMX, SSE, RDTSC, SSE2
         shared[0x274 + feature] = 1;
     // Drivers read it at its address in the system half.
@@ -292,10 +309,11 @@ std::shared_ptr<Process> Kernel::NewProcess()
     process->memory = std::make_unique<AddressSpace>(made);
     process->memory->system = process->system = system.get();
     process->id = next_id += 4;
+    process->created = SystemTime();
     process->cookie = unsigned(SystemTime()) * 2654435761u | 1;
     made.SetInterruptHook(OnInterrupt, this);
     made.SetFaultHook(OnFault, this);
-    process->counted = true;
+    process->counted = !options.blocks;    // the count is cheaper than a hook on every block
     made.SetBudgetHook(OnBudget, this, process->counted);
     // The shared data, which only the kernel writes.
     if (!process->memory->Place(SharedData, 0x1000, Page::ReadOnly, shared_data))
@@ -383,6 +401,7 @@ std::shared_ptr<Thread> Kernel::NewThread(Process &owner, unsigned eip, unsigned
     thread->teb = teb;
     thread->id = next_id += 4;
     thread->start = eip;
+    thread->created = SystemTime();
     std::vector<unsigned char> block(0xfb8);
     auto put = [&](unsigned offset, unsigned value, unsigned bytes = 4) { memcpy(block.data() + offset, &value, bytes); };
     put(0x00, 0xffffffff);          // the end of the exception list
@@ -392,6 +411,10 @@ std::shared_ptr<Thread> Kernel::NewThread(Process &owner, unsigned eip, unsigned
     put(0x20, owner.id);            // process and thread
     put(0x24, thread->id);
     put(0x30, owner.peb);
+    // The stack of activation contexts: the next cookie and an empty list.
+    put(0x1ac, 1);
+    put(0x1b4, teb + 0x1b4);
+    put(0x1b8, teb + 0x1b4);
     put(0xc4, 0x409);
     put(0xbfa, 522, 2);             // StaticUnicodeString
     put(0xbfc, teb + 0xc00);
@@ -502,11 +525,66 @@ void Kernel::SetThreadBlock(Thread &thread)
     system->Put(Kpcr + 0x18, thread.teb);
     system->Put(Kpcr + 0x124, thread.body);
 }
+// The end of a thread. One that WIN32K.SYS knows has kernel code left to run,
+// which takes its windows away, and only the thread itself can run it: it is
+// marked, woken from a wait, and leaves as soon as it stands in user mode.
+bool Kernel::HasWindows(const ObjectRef &object) const
+{
+    return callouts[1] && object->body && system->Get<unsigned>(object->body + 0x130);
+}
 void Kernel::EndThread(Thread &thread, unsigned status)
 {
-    thread.state = Thread::State::Ended;
+    if (thread.dying || thread.state == Thread::State::Ended)
+        return;
+    thread.dying = true;
     thread.exit_status = status;
+    bool windows = false, others = false;
+    for (const auto &one : threads)
+        if (one.get() == &thread)
+            windows = HasWindows(one);
+        else
+            others = others || (one->process == thread.process && one->state != Thread::State::Ended);
+    for (const auto &one : processes)
+        if (one.get() == thread.process && !others)
+            windows = windows || HasWindows(one);
+    if (!windows || ended)
+        return FinishThread(thread);
+    thread.suspended = 0;
+    turn_over = true;
+    if (thread.state == Thread::State::Waiting && (!thread.in_kernel || thread.user_wait))
+    {
+        thread.wait.clear();
+        thread.deadline = 0;
+        thread.result = UserApc;    // kernel code goes back to user mode with it
+        thread.has_result = true;
+        thread.state = Thread::State::Ready;
+    }
+}
+void Kernel::Leave(Thread &thread)
+{
+    thread.leaving = true;
+    thread.has_result = thread.has_apc = false;
+    thread.resume = nullptr;
+    UserState state;
+    EnterKernel(thread, state);
+    auto process_last = [this, &thread](unsigned) {
+        for (const auto &one : threads)
+            if (one.get() != &thread && one->process == thread.process && one->state != Thread::State::Ended)
+                return FinishThread(thread);
+        for (const auto &one : processes)
+            if (one.get() == thread.process && HasWindows(one))
+                return CallGuest(thread, callouts[0], {one->body, 0}, [this, &thread](unsigned) { FinishThread(thread); });
+        FinishThread(thread);
+    };
+    if (system->Get<unsigned>(thread.body + 0x130))
+        return CallGuest(thread, callouts[1], {thread.body, 1}, process_last);
+    process_last(Success);
+}
+void Kernel::FinishThread(Thread &thread)
+{
+    thread.state = Thread::State::Ended;
     thread.wait.clear();
+    thread.returns.clear();
     for (auto &[handle, entry] : thread.process->handles)
         if (entry.object->kind == Kind::Mutant)
         {
@@ -518,25 +596,47 @@ void Kernel::EndThread(Thread &thread, unsigned status)
                 mutant.abandoned = true;
             }
         }
+    TellPorts(thread);
     bool alive = false;
     for (const auto &one : threads)
         alive = alive || (one->process == thread.process && one->state != Thread::State::Ended);
     if (!alive && thread.process->id != 4)    // the system itself stays
-        EndProcess(*thread.process, status);
+    {
+        if (!thread.process->ending)
+            thread.process->exit_status = thread.exit_status;
+        FinishProcess(*thread.process);
+    }
     Wake();
 }
 void Kernel::EndProcess(Process &process, unsigned status)
 {
+    if (process.ending || process.done)
+        return;
+    process.ending = true;
+    process.exit_status = status;
+    if (&process == first.get())
+        ended = true;    // the machine stops; nobody cleans up
+    for (size_t i = 0; i < threads.size(); ++i)
+        if (const auto thread = threads[i]; thread->process == &process)
+            EndThread(*thread, status);
+    bool alive = false;
+    for (const auto &one : threads)
+        alive = alive || (one->process == &process && one->state != Thread::State::Ended);
+    if (!alive)
+        FinishProcess(process);
+}
+void Kernel::FinishProcess(Process &process)
+{
     if (process.done)
         return;
     process.done = true;
-    process.exit_status = status;
-    for (const auto &thread : threads)
-        if (thread->process == &process && thread->state != Thread::State::Ended)
-            EndThread(*thread, status);
+    // Its handles are closed. They go at the end of this function, when the
+    // table is empty already: what they let go may look at it.
+    const auto closed = std::move(process.handles);
+    process.handles.clear();
     if (&process == first.get())
     {
-        exit_status = status;
+        exit_status = process.exit_status;
         ended = true;
     }
     Wake();
@@ -544,8 +644,13 @@ void Kernel::EndProcess(Process &process, unsigned status)
 bool Kernel::Raise(Thread &thread, const Record &record, unsigned context)
 {
     if (options.trace)
+    {
+        if (options.blocks == 1)
+            for (size_t i = 0; i < last_blocks.size(); ++i)
+                Log(Format("block %08x", last_blocks[(logged_blocks + i) % last_blocks.size()]));
         Log(Format("[%03x] exception %08x at %08x, information %x %08x", thread.id, record.code, record.address,
                    record.information[0], record.information[1]));
+    }
     // Below the stack pointer: the context, the record and the two pointers
     // KiUserExceptionDispatcher takes.
     unsigned char copy[ContextBytes];
@@ -609,6 +714,14 @@ void Kernel::Trap(Thread &thread, unsigned error)
         if (gates.contains(at))
             return PassGate(thread, at);
     }
+    if (interrupt == 0x2b && !thread.in_kernel)
+    {
+        // The short way of USER32 to NtCallbackReturn
+        const unsigned answer[3] = {Get(Reg::Ecx), Get(Reg::Edx), Get(Reg::Eax)};
+        if (const unsigned status = NtCallbackReturn(thread, answer))
+            Set(Reg::Eax, status);
+        return;
+    }
     if (interrupt == 0x2d)
     {
         // The debug service of DbgPrint: EAX 1, text and length in ECX and
@@ -642,8 +755,6 @@ void Kernel::Trap(Thread &thread, unsigned error)
     {
         using X86::CpuFault;
         const unsigned rights = memory->Rights(fault_address);
-        if ((rights & Page::Guard) && GrowStack(thread, fault_address))
-            return;
         if (fault_kind == CpuFault::FetchProtected && (AddressSpace::CpuRights(rights) & X86::Prot::Read))
         {
             Log(Format("code in a page of data at %08x", fault_address));
@@ -704,13 +815,13 @@ void Kernel::Call(Thread &thread)
         Set(Reg::Eax, AccessViolation);
         return;
     }
-    no_result = false;
+    no_result = inherit_handle = false;
     unsigned status = NotImplemented;
     if (entry.body)
         status = (this->*entry.body)(thread, a);
     else if (!missing[entry.name]++)
         Log("not there yet: " + entry.name);
-    if (options.trace)
+    if (options.trace && entry.name != "NtYieldExecution")    // some programs call nothing else for minutes
     {
         std::string line = Format("[%03x] %s(", thread.id, entry.name.c_str());
         for (unsigned i = 0; i < entry.words && i < 20; ++i)
@@ -720,7 +831,8 @@ void Kernel::Call(Thread &thread)
                                             "NtOpenDirectoryObject", "NtCreateDirectoryObject", "NtOpenSymbolicLinkObject", "NtCreateEvent"};
         unsigned fields[3];
         std::u16string text;
-        if (std::find(std::begin(named), std::end(named), entry.name) != std::end(named) && memory->Get(a[2], fields) && fields[2] &&
+        const bool first = entry.name == "NtQueryAttributesFile" || entry.name == "NtQueryFullAttributesFile";
+        if ((first || std::find(std::begin(named), std::end(named), entry.name) != std::end(named)) && memory->Get(a[first ? 0 : 2], fields) && fields[2] &&
             ReadString(fields[2], text))
             line += " \"" + std::string(text.begin(), text.end()) + "\"";
         else if (entry.name == "NtQueryValueKey" && ReadString(a[1], text))
@@ -734,6 +846,11 @@ void Kernel::Call(Thread &thread)
 }
 void Kernel::Schedule()
 {
+    // A program that looks at the clock all the time never lets it get quiet.
+    if (!script.empty())
+        RunScript();
+    if (ended)
+        return;
     for (;;)
     {
         Wake();
@@ -747,6 +864,14 @@ void Kernel::Schedule()
                 turn = (turn + i + 1) % threads.size();
                 return SwitchTo(thread);
             }
+            // Not while it holds off such calls (KernelApcDisable).
+            if (thread.state == Thread::State::Waiting && thread.in_kernel && !thread.kernel_apcs.empty() && !thread.suspended &&
+                !system->Get<unsigned>(thread.body + 0xd4))
+            {
+                SwitchTo(thread);
+                memory->kernel = true;
+                return RunKernelApc(thread);
+            }
             if (thread.state == Thread::State::Waiting && thread.deadline)
             {
                 sleeping = true;
@@ -757,6 +882,13 @@ void Kernel::Schedule()
         {
             sleeping = true;
             next = std::min(next, RunTimers());
+        }
+        if (!script.empty())
+        {
+            next = std::min(next, RunScript());
+            if (ended)
+                return;
+            sleeping = true;
         }
         if (!sleeping)
         {
@@ -784,6 +916,15 @@ bool Kernel::Run()
             break;
         next = false;
         memory->kernel = true;
+        if (current->dying && !current->leaving && !current->in_kernel)
+        {
+            Leave(*current);
+            if (current->state == Thread::State::Ended)
+            {
+                next = true;
+                continue;
+            }
+        }
         if (current->has_result)
         {
             unsigned status = current->result;

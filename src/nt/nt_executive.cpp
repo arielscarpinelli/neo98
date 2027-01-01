@@ -336,6 +336,9 @@ unsigned Kernel::XKeWaitForSingleObject(Thread &thread, const unsigned *a)
     const auto object = Waitable(a[0]);
     if (!object)
         return Fail("A wait for no object at " + Where(Get(Reg::Eip))), 0;
+    thread.user_wait = a[2] & 0xff;
+    if (thread.user_wait && thread.dying && !thread.leaving)
+        return UserApc;
     return Wait(thread, {object}, false, a[3] & 0xff, a[4]);
 }
 unsigned Kernel::XKeWaitForMultipleObjects(Thread &thread, const unsigned *a)
@@ -346,7 +349,10 @@ unsigned Kernel::XKeWaitForMultipleObjects(Thread &thread, const unsigned *a)
         if (auto object = Waitable(system->Get<unsigned>(a[1] + 4 * i)))
             objects.push_back(object);
         else
-            return Fail("A wait for no object at " + Where(Get(Reg::Eip))), 0;
+            return Fail("A wait for no object, number " + std::to_string(i) + ", at " + Where(Get(Reg::Eip))), 0;
+    thread.user_wait = a[4] & 0xff;
+    if (thread.user_wait && thread.dying && !thread.leaving)
+        return UserApc;
     return Wait(thread, std::move(objects), a[2] == 0, a[5] & 0xff, a[6]);
 }
 unsigned Kernel::XKeDelayExecutionThread(Thread &thread, const unsigned *a) { return Wait(thread, {}, false, a[1] & 0xff, a[2]); }
@@ -563,7 +569,10 @@ unsigned Kernel::XPsCreateSystemThread(Thread &thread, const unsigned *a)
             owner = static_cast<Process *>(object.get());
     const unsigned start = a[5], context = a[6];
     const auto made = NewSystemThread(*owner, [&](Thread &self) {
-        CallGuest(self, start, {context}, [this, &self](unsigned) { EndThread(self, Success); });
+        CallGuest(self, start, {context}, [this, &self](unsigned) {
+            self.in_kernel = false;    // nothing to go back to
+            EndThread(self, Success);
+        });
     });
     if (a[4])
     {
@@ -575,6 +584,7 @@ unsigned Kernel::XPsCreateSystemThread(Thread &thread, const unsigned *a)
 }
 unsigned Kernel::XPsTerminateSystemThread(Thread &thread, const unsigned *a)
 {
+    thread.in_kernel = false;
     EndThread(thread, a[0]);
     return Success;
 }
@@ -627,7 +637,7 @@ unsigned Kernel::XObReferenceObjectByHandle(Thread &thread, const unsigned *a)
     }
     return Success;
 }
-unsigned Kernel::XObOpenObjectByPointer(Thread &, const unsigned *a)
+unsigned Kernel::XObOpenObjectByPointer(Thread &thread, const unsigned *a)
 {
     // (object, attributes, access state, access, type, mode, out)
     const auto object = FromBody(a[0]);
@@ -637,6 +647,82 @@ unsigned Kernel::XObOpenObjectByPointer(Thread &, const unsigned *a)
         return ObjectTypeMismatch;
     kernel_handle = a[1] & 0x200;
     memory->Put(a[6], NewHandle(object, a[3]));
+    if (TypeOf(*object) != types["Desktop"] || !callouts[7])
+        return Success;
+    const unsigned back = Get(Reg::Eip);
+    no_result = true;
+    OpenedHandle(thread, object, 1, a[3], [this, back](unsigned status) {
+        Set(Reg::Eip, back);
+        Set(Reg::Eax, status);
+    });
+    return Success;
+}
+// What WIN32K.SYS gave PsEstablishWin32Callouts: 7 is told of every new handle
+// to a desktop and maps its heap into the process, 14 finds or makes the
+// desktop a name behind a window station means. The ones for closing (8 to 13)
+// are not called yet: desktops and stations stay until the machine stops.
+void Kernel::OpenedHandle(Thread &thread, const ObjectRef &object, unsigned reason, unsigned access, std::function<void(unsigned)> then)
+{
+    // WIN32_OPENMETHOD_PARAMETERS: reason, process, object, access, handles
+    const unsigned block = system->Allocate(20), process = Body(Referenced(thread, 0xffffffff));    // of the current process
+    const unsigned words[5] = {reason, process, object->body, access, 1};
+    system->Put(block, words);
+    CallGuest(thread, callouts[7], {block}, [this, block, then](unsigned status) {
+        system->Free(block);
+        then(status);
+    });
+}
+unsigned Kernel::ParseStation(Thread &thread, const ObjectRef &station, const std::u16string &name, const unsigned *a)
+{
+    // WIN32_PARSEMETHOD_PARAMETERS: station, type, access state, mode,
+    // attributes, whole name, rest of the name, context, quality, object
+    constexpr unsigned Words = 40, Strings = Words + 4, State = Strings + 8, Aux = State + 0x74, Text = Aux + 0xc8;
+    const unsigned bytes = unsigned(name.size() * 2), size = Text + bytes + 2;
+    const unsigned block = system->Allocate(size);
+    if (!block)
+        return NoMemory;
+    memset(system->Host(block, size), 0, size);
+    memcpy(system->Host(block + Text, bytes + 2), name.c_str(), bytes + 2);
+    system->Put(block + Strings, bytes | (bytes + 2) << 16);
+    system->Put(block + Strings + 4, block + Text);
+    unsigned state = a[3];
+    const bool own = !state;
+    if (own)
+    {
+        state = block + State;
+        const unsigned arguments[4] = {state, block + Aux, a[4], 0};
+        XSeCreateAccessState(thread, arguments);
+    }
+    unsigned attributes = 0;
+    memory->Get(a[0] + 12, attributes);
+    const unsigned words[10] = {station->body, a[1], state, a[2] & 0xff, attributes, block + Strings, block + Strings, a[5], 0, block + Words};
+    system->Put(block, words);
+    const unsigned back = Get(Reg::Eip), access = a[4], out = a[6];
+    auto finish = [this, &thread, back, block, state, own](unsigned status) {
+        if (own)
+            XSeDeleteAccessState(thread, &state);
+        system->Free(block);
+        Set(Reg::Eip, back);
+        Set(Reg::Eax, status);
+    };
+    no_result = true;
+    CallGuest(thread, callouts[14], {block}, [=, this, &thread](unsigned status) {
+        const unsigned body = system->Get<unsigned>(block + Words);
+        const auto object = Good(status) && body ? FromBody(body) : nullptr;
+        if (!object)
+            return finish(Good(status) ? ObjectNameNotFound : status);
+        kernel_handle = false;
+        const unsigned handle = NewHandle(object, access);
+        XObfDereferenceObject(thread, &body);    // the handle keeps it now
+        // The status tells a desktop that was there from a new one.
+        OpenedHandle(thread, object, status ? 1 : 0, access, [=, this](unsigned opened) {
+            if (Good(opened))
+                memory->Put(out, handle);
+            else
+                CloseHandle(handle);
+            finish(Good(opened) ? status : opened);
+        });
+    });
     return Success;
 }
 unsigned Kernel::XObCreateObject(Thread &, const unsigned *a)
@@ -648,10 +734,24 @@ unsigned Kernel::XObCreateObject(Thread &, const unsigned *a)
         return status;
     kernel_handle = false;
     object->name = name;
-    const unsigned at = system->Allocate(0x18 + a[5]);
-    if (!at)
+    // In front of a header may stand OBJECT_HEADER_NAME_INFO: the directory
+    // (none here, so nothing is inherited from it), then the last part of the
+    // name. WIN32K.SYS reads the names of its stations and desktops there.
+    const std::u16string leaf = name.substr(name.rfind(u'\\') + 1);
+    const unsigned extra = name.empty() ? 0 : 0x10, length = unsigned(leaf.size() * 2);
+    const unsigned block = system->Allocate(extra + 0x18 + a[5]);
+    const unsigned text = extra ? system->Allocate(length + 2) : 0;
+    if (!block || (extra && !text))
         return NoMemory;
-    memset(system->Host(at, 0x18 + a[5]), 0, 0x18 + a[5]);
+    memset(system->Host(block, extra + 0x18 + a[5]), 0, extra + 0x18 + a[5]);
+    const unsigned at = block + extra;
+    if (extra)
+    {
+        memcpy(system->Host(text, length + 2), leaf.c_str(), length + 2);
+        system->Put(block + 4, length | (length + 2) << 16);
+        system->Put(block + 8, text);
+        system->Put(at + 0xc, (unsigned char)extra);
+    }
     system->Put(at + 8, a[1]);
     object->body = at + 0x18;
     bodies[object->body] = object;
@@ -681,13 +781,16 @@ unsigned Kernel::XObInsertObject(Thread &, const unsigned *a)
         held.erase(a[0]);
     return Success;
 }
-unsigned Kernel::XObOpenObjectByName(Thread &, const unsigned *a)
+unsigned Kernel::XObOpenObjectByName(Thread &thread, const unsigned *a)
 {
     // (attributes, type, mode, access state, access, parse context, out)
     std::u16string name;
     if (const unsigned status = ReadName(a[0], name))
         return status;
     const auto object = Named(name, true);
+    if (const auto slash = name.rfind(u'\\'); !object && callouts[14] && slash != std::u16string::npos && slash)
+        if (const auto station = Named(name.substr(0, slash), true); station && TypeOf(*station) == types["WindowStation"])
+            return ParseStation(thread, station, name.substr(slash + 1), a);
     if (!object)
         return ObjectNameNotFound;
     if (a[1] && TypeOf(*object) != a[1])
@@ -815,6 +918,45 @@ unsigned Kernel::XIoGetDeviceInterfaces(Thread &, const unsigned *a)
     system->Put(a[3], list);
     return Success;
 }
+unsigned Kernel::XIoCreateDriver(Thread &thread, const unsigned *a)
+{
+    // (name, entry): a driver without a file
+    const unsigned driver = system->Allocate(0xa8), path = system->Allocate(8), back = Get(Reg::Eip);
+    memset(system->Host(driver, 0xa8), 0, 0xa8);
+    system->Put(driver, 0x00a80004u);
+    system->Put(path, 0ull);
+    no_result = true;
+    CallGuest(thread, a[1], {driver, path}, [this, back](unsigned status) {
+        Set(Reg::Eip, back);
+        Set(Reg::Eax, status);
+    });
+    return 0;
+}
+void Kernel::RunKernelApc(Thread &thread)
+{
+    // The wait is put aside while the function runs, and looked at again.
+    const Apc apc = thread.kernel_apcs.front();
+    thread.kernel_apcs.pop_front();
+    const unsigned back = Get(Reg::Eip);
+    const auto wait = thread.wait;
+    const bool all = thread.wait_all, alertable = thread.alertable;
+    const auto deadline = thread.deadline;
+    const auto resume = thread.resume;
+    thread.resume = nullptr;
+    thread.state = Thread::State::Ready;
+    CallGuest(thread, apc.routine, {apc.context, apc.first, 0}, [=, this, &thread](unsigned) {
+        Set(Reg::Eip, back);
+        thread.wait = wait;
+        thread.wait_all = all;
+        thread.alertable = alertable;
+        thread.deadline = deadline;
+        thread.resume = resume;
+        thread.state = Thread::State::Waiting;
+        Wake();
+    });
+}
+// The firmware's list of controllers: there is none.
+unsigned Kernel::XIoQueryDeviceDescription(Thread &, const unsigned *) { return ObjectNameNotFound; }
 unsigned Kernel::XIoUnregisterPlugPlayNotification(Thread &, const unsigned *) { return Success; }
 unsigned Kernel::XIoWMIOpenBlock(Thread &, const unsigned *) { return 0xc0000295; }    // STATUS_WMI_GUID_NOT_FOUND
 unsigned Kernel::XIoGetDeviceObjectPointer(Thread &, const unsigned *a)
@@ -1018,8 +1160,14 @@ unsigned Kernel::XPsRevertToSelf(Thread &, const unsigned *) { return 0; }
 unsigned Kernel::XPsSetProcessPriorityByClass(Thread &, const unsigned *) { return 0; }
 unsigned Kernel::XPoRequestShutdownEvent(Thread &, const unsigned *a)
 {
-    if (a[0])
-        system->Put(a[0], 0u);
+    // Set when the machine shuts down, which nobody does yet.
+    if (!shutdown_event)
+    {
+        const auto event = std::make_shared<Event>();
+        event->manual = true;
+        shutdown_event = event;
+    }
+    system->Put(a[0], Hold(shutdown_event));
     return Success;
 }
 unsigned Kernel::XPoSetSystemState(Thread &, const unsigned *) { return 0; }
@@ -1188,7 +1336,9 @@ unsigned Kernel::NtDeviceIoControlFile(Thread &thread, const unsigned *a)
     if (!object)
         return InvalidHandle;
     unsigned returned = 0;
-    const unsigned status = DeviceControl(object->name, a[5], a[6], a[7], a[8], a[9], returned);
+    const auto input = std::dynamic_pointer_cast<InputDevice>(object);
+    const unsigned status = input ? InputControl(*input, a[5], a[8], a[9], returned)
+                                  : DeviceControl(object->name, a[5], a[6], a[7], a[8], a[9], returned);
     const unsigned result[2] = {status, returned};
     return memory->Put(a[4], result) ? status : unsigned(AccessViolation);
 }

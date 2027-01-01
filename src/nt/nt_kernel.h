@@ -12,6 +12,7 @@
 #include "nt_registry.h"
 #include "nt_status.h"
 #include "nt_system.h"
+#include <map>
 #include <array>
 #include <cstdio>
 #include <deque>
@@ -82,12 +83,16 @@ struct File : Object
     bool directory = false, remove = false;
     std::string path;
     long long position = 0;
+    // Of a folder being listed: names still to come, and whether it began.
+    std::deque<std::string> names;
+    bool listed = false;
 };
 struct Link : Object
 {
     Link() : Object(Kind::Link) {}
     std::u16string target;
 };
+std::string Format(const char *format, ...);
 struct Letter    // a message on its way, and what the server calls its sender
 {
     std::vector<unsigned char> bytes;
@@ -137,14 +142,19 @@ struct Thread : Object
     Process *Space() const { return attached.empty() ? process : attached.back(); }
     // For original kernel code: a stack of its own and the calls under way.
     bool in_kernel = false;
+    bool user_wait = false;               // kernel code waits in the name of user mode
+    bool dying = false, leaving = false;  // it is to end; it runs its last kernel code
     unsigned kernel_stack = 0, kernel_top = 0, exceptions = 0xffffffff;
     std::vector<Return> returns;
     Letter letter;                        // taken from a port
     ObjectRef answer_to;                  // what it asked and has no answer to yet
     std::function<unsigned(unsigned)> resume;    // the rest of a service that waited
+    std::vector<std::shared_ptr<Port>> end_ports;    // told when it ends
+    unsigned long long created = 0;
     unsigned user_stack = 0;              // where user mode stood when it entered
     std::array<unsigned, 2> answer = {};  // of a callback: where, and how many bytes
     std::deque<Apc> apcs;
+    std::deque<Apc> kernel_apcs;    // run between two looks at a wait of kernel code
     bool Signaled(const Thread &) const override { return state == State::Ended; }
 };
 struct Handle
@@ -159,6 +169,22 @@ struct KernelObject : Object    // made by a driver, or known only by its body
     const unsigned type;
     bool Signaled(const Thread &) const override { return false; }
 };
+// A keyboard or a mouse: what it has sent, and who waits for it.
+struct InputDevice : KernelObject
+{
+    using KernelObject::KernelObject;
+    struct Read
+    {
+        Thread *thread;
+        unsigned event;
+        Apc apc;    // first: the status block
+        unsigned buffer, bytes;
+        Process *process;
+    };
+    unsigned record = 0;
+    std::deque<unsigned char> data;
+    std::deque<Read> reads;
+};
 struct Process : Object
 {
     Process() : Object(Kind::Process) {}
@@ -170,7 +196,8 @@ struct Process : Object
     std::shared_ptr<Image> program;
     std::string image, command_line;
     unsigned id = 0, parent = 0, program_base = 0, peb = 0, next_handle = 4, execute_flags = 2, cookie = 0, exit_status = Pending;
-    bool counted = false, done = false;
+    bool counted = false, done = false, ending = false;
+    unsigned long long created = 0;
     bool Signaled(const Thread &) const override { return done; }
 };
 struct Record    // EXCEPTION_RECORD
@@ -188,6 +215,8 @@ class Kernel
         bool trace = false;
         bool system = false;                 // start the system half, for SMSS
         bool win32k = false;                 // and WIN32K.SYS before the program
+        std::string userinit;                // what the registry names as the first program of a user
+        unsigned blocks = 0;                 // log 6000 blocks of code from this address on; 1: those before each exception
         unsigned long long limit = 0;        // most service calls before the run is given up
         std::function<void(const std::string &)> print;
         std::function<void(const std::string &)> log;
@@ -198,6 +227,9 @@ class Kernel
     // there; Failure says why.
     bool Run();
     const std::string &Failure() const { return failure; }
+    bool LoadScript(const std::string &path);    // what to type and click, for tests
+    void PressKey(unsigned scan, bool up, bool extended);
+    void MoveMouse(unsigned x, unsigned y, unsigned buttons);
     bool SaveScreen(const std::string &path) const;    // a BMP of what the screen shows
     unsigned ExitStatus() const { return exit_status; }
     unsigned long long Calls() const { return calls; }
@@ -223,6 +255,11 @@ class Kernel
     std::shared_ptr<Thread> NewThread(Process &owner, unsigned eip, unsigned esp, unsigned stack_base, unsigned stack_limit,
                                       unsigned stack_allocation, unsigned eax, unsigned ebx);
     void EndThread(Thread &thread, unsigned status);
+    void Leave(Thread &thread);
+    void FinishThread(Thread &thread);
+    void FinishProcess(Process &process);
+    bool HasWindows(const ObjectRef &object) const;
+    void TellPorts(Thread &thread);
     void Schedule();
     void SwitchTo(Thread &thread);
     void SetThreadBlock(Thread &thread);
@@ -264,6 +301,7 @@ class Kernel
     unsigned ReadName(unsigned attributes, std::u16string &name);
     template <typename T> unsigned Create(unsigned out, unsigned attributes, unsigned access, std::shared_ptr<T> made);
     unsigned Open(unsigned out, unsigned attributes, unsigned access, Kind kind);
+    unsigned Inform(const unsigned *a, const std::vector<unsigned char> &out, unsigned least);
     unsigned ReadWhole(const File &file, std::vector<unsigned char> &bytes);
     unsigned OpenFile(unsigned out, unsigned access, unsigned attributes, unsigned block, unsigned disposition,
                       unsigned choices);
@@ -353,6 +391,20 @@ class Kernel
         std::shared_ptr<HostMemory> memory;
         unsigned base = 0, mode = 0, width = 0, height = 0, stride = 0, bits = 0;
     } screen;
+    std::shared_ptr<InputDevice> keys, mouse;
+    ObjectRef shutdown_event;
+    struct Step { unsigned delay = 0; std::string action, rest; };
+    std::deque<Step> script;
+    unsigned long long script_time = 0;
+    std::shared_ptr<InputDevice> InputNamed(const std::u16string &name);
+    unsigned ReadInput(Thread &thread, InputDevice &device, const unsigned *a);
+    void FinishReads(InputDevice &device);
+    unsigned InputControl(const InputDevice &device, unsigned code, unsigned out, unsigned out_size, unsigned &returned);
+    void Type(const std::string &text);
+    unsigned long long RunScript();
+    void RunKernelApc(Thread &thread);
+    void OpenedHandle(Thread &thread, const ObjectRef &object, unsigned reason, unsigned access, std::function<void(unsigned)> then);
+    unsigned ParseStation(Thread &thread, const ObjectRef &station, const std::u16string &name, const unsigned *a);
     struct Request { std::u16string device; unsigned words[9]; };
     std::unordered_map<unsigned, Request> requests;    // IRPs under way
     struct Timer { unsigned long long due; unsigned period, dpc; };
@@ -376,10 +428,19 @@ class Kernel
     unsigned exit_status = 0;
     unsigned long long calls = 0;
     size_t turn = 0;
-    bool ended = false, no_result = false, turn_over = false, kernel_handle = false;
+    bool ended = false, no_result = false, turn_over = false, kernel_handle = false, inherit_handle = false;
     // What ended the last run of the processor.
     int interrupt = -1;
     bool faulted = false, slice_over = false;
+    struct Atom
+    {
+        std::u16string name;
+        unsigned uses = 0;
+    };
+    std::map<unsigned, Atom> atoms;    // the global ones, which all programs share
+    std::map<unsigned, Atom>::iterator AtomNamed(const std::u16string &name);
+    unsigned logged_blocks = 0;
+    std::array<unsigned, 256> last_blocks{};
     int blocks = 0;    // left of the slice, where the engine does not count
     unsigned fault_kind = 0, fault_address = 0;
 };

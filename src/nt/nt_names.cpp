@@ -140,7 +140,14 @@ std::u16string Kernel::KindName(const Object &object)
 unsigned Kernel::NtCreateSymbolicLinkObject(Thread &, const unsigned *a)
 {
     auto link = std::make_shared<Link>();
-    return ReadString(a[3], link->target) ? Create(a[0], a[2], a[1], link) : unsigned(AccessViolation);
+    unsigned attributes = 0;
+    if (!ReadString(a[3], link->target) || (a[2] && !memory->Get(a[2] + 12, attributes)))
+        return AccessViolation;
+    const unsigned status = Create(a[0], a[2], a[1], link);
+    // OBJ_PERMANENT: CSRSS makes Global and Local so, and closes them.
+    if (status == Success && (attributes & 0x10))
+        permanent.push_back(link);
+    return status;
 }
 unsigned Kernel::NtOpenSymbolicLinkObject(Thread &, const unsigned *a) { return Open(a[0], a[2], a[1], Kind::Link); }
 unsigned Kernel::NtQuerySymbolicLinkObject(Thread &, const unsigned *a)

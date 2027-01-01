@@ -56,7 +56,7 @@ class AddressSpace
     Region *Find(unsigned address);
     const std::map<unsigned, Region> &Regions() const { return regions; }
     unsigned Rights(unsigned address);
-    void SetPage(unsigned address, unsigned protect);
+    void SetPage(unsigned address, unsigned protect, unsigned size = 0x1000);    // within one region
     // Guest memory for the kernel, with the rights user mode has. Write also
     // drops translated code.
     bool Read(unsigned address, void *out, unsigned size);

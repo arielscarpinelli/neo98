@@ -18,6 +18,19 @@ Kernel::Service Kernel::Body(std::string_view name)
 // ------------------------------------------------------------------ handles
 unsigned Kernel::NewHandle(ObjectRef object, unsigned access)
 {
+    // MAXIMUM_ALLOWED and the generic rights stand for rights of the type.
+    // All is granted here, so a handle gets everything its type knows.
+    if (access & 0xf2000000)
+    {
+        unsigned all = 0x1f0fff;
+        if (object->kind == Kind::File)
+            all = 0x1f01ff;
+        else if (object->kind == Kind::Key)
+            all = 0xf003f;
+        else if (const auto known = std::dynamic_pointer_cast<KernelObject>(object))
+            all = known->type == types["Desktop"] ? 0xf01ff : known->type == types["WindowStation"] ? 0xf037f : all;
+        access = (access & 0x0dffffff) | all;
+    }
     if (kernel_handle)
     {
         // OBJ_KERNEL_HANDLE: good in every process, for the kernel only.
@@ -29,7 +42,9 @@ unsigned Kernel::NewHandle(ObjectRef object, unsigned access)
     }
     const unsigned handle = now->next_handle;
     now->next_handle += 4;
-    now->handles[handle] = {std::move(object), access};
+    Handle &made = now->handles[handle] = {std::move(object), access};
+    made.inherit = inherit_handle;
+    inherit_handle = false;
     return handle;
 }
 Handle *Kernel::FindHandle(unsigned handle)
@@ -83,6 +98,7 @@ unsigned Kernel::ReadName(unsigned attributes, std::u16string &name)
     if (fields[0] != 24)
         return InvalidParameter;
     kernel_handle = memory->kernel && (fields[3] & 0x200);
+    inherit_handle = fields[3] & 2;    // OBJ_INHERIT
     if (fields[2] && !ReadString(fields[2], name))
         return AccessViolation;
     if (fields[1] && !name.empty())
@@ -150,7 +166,10 @@ unsigned Kernel::NtAllocateVirtualMemory(Thread &thread, const unsigned *a)
     unsigned base, size;
     if (!memory->Get(a[1], base) || !memory->Get(a[3], size))
         return AccessViolation;
+    const unsigned asked = base, asked_size = size;
     status = target->memory->Allocate(base, size, a[4], a[5]);
+    if (options.trace && !Good(status))
+        Log(Format("no memory at %08x for %x bytes", asked, asked_size));
     if (Good(status))
         memory->Put(a[1], base), memory->Put(a[3], size);
     return status;
@@ -679,6 +698,8 @@ unsigned Kernel::NtCreateThread(Thread &thread, const unsigned *a)
     const unsigned id[2] = {target->id, made->id};
     if (a[4])
         memory->Put(a[4], id);
+    unsigned attributes = 0;
+    inherit_handle = a[2] && memory->Get(a[2] + 12, attributes) && attributes & 2;
     return memory->Put(a[0], NewHandle(made, a[1])) ? Success : AccessViolation;
 }
 unsigned Kernel::NtTerminateThread(Thread &thread, const unsigned *a)
@@ -827,6 +848,8 @@ unsigned Kernel::NtCreateProcessEx(Thread &thread, const unsigned *a)
     if (!LoadProgram(*process))
         return NoMemory;
     Log("process " + std::to_string(process->id) + " is " + process->image);
+    unsigned attributes = 0;
+    inherit_handle = a[2] && memory->Get(a[2] + 12, attributes) && attributes & 2;
     return memory->Put(a[0], NewHandle(process, a[1])) ? Success : AccessViolation;
 }
 unsigned Kernel::NtTerminateProcess(Thread &thread, const unsigned *a)
@@ -851,13 +874,17 @@ unsigned Kernel::NtQueryInformationProcess(Thread &thread, const unsigned *a)
     if (!object || object->kind != Kind::Process)
         return object ? ObjectTypeMismatch : InvalidHandle;
     const auto &process = static_cast<Process &>(*object);
-    unsigned out[9] = {}, bytes = 4;
+    unsigned out[12] = {}, bytes = 4;
     switch (a[1])
     {
     case 0:    // ProcessBasicInformation
         out[0] = process.exit_status, out[1] = process.peb, out[2] = 1, out[3] = 8, out[4] = process.id, out[5] = process.parent;
         bytes = 24;
         break;
+    case 1: bytes = 32; break;              // ProcessQuotaLimits
+    case 2: bytes = 48; break;              // ProcessIoCounters
+    case 3: bytes = 44; break;              // ProcessVmCounters
+    case 4: memcpy(out, &process.created, 8), bytes = 32; break;    // ProcessTimes
     case 7: break;                          // ProcessDebugPort: no debugger
     case 0x0c: out[0] = 1; break;           // ProcessDefaultHardErrorMode
     case 0x12: out[0] = 0x0202; bytes = 2; break;   // ProcessPriorityClass: normal
@@ -896,13 +923,14 @@ unsigned Kernel::NtQueryInformationThread(Thread &thread, const unsigned *a)
     if (!object || object->kind != Kind::Thread)
         return object ? ObjectTypeMismatch : InvalidHandle;
     const auto &target = static_cast<Thread &>(*object);
-    unsigned out[7] = {}, bytes = 4, alive = 0;
+    unsigned out[8] = {}, bytes = 4, alive = 0;
     switch (a[1])
     {
     case 0:    // ThreadBasicInformation
         out[0] = target.exit_status, out[1] = target.teb, out[2] = target.process->id, out[3] = target.id, out[4] = 1, out[5] = 8;
         bytes = 28;
         break;
+    case 1: memcpy(out, &target.created, 8), bytes = 32; break;    // ThreadTimes
     case 9: out[0] = target.start; break;    // ThreadQuerySetWin32StartAddress
     case 12:                                 // ThreadAmILastThread
         for (const auto &one : threads)
@@ -925,7 +953,7 @@ unsigned Kernel::NtSetInformationThread(Thread &, const unsigned *a)
 }
 unsigned Kernel::NtQuerySystemInformation(Thread &, const unsigned *a)
 {
-    unsigned out[12] = {}, bytes = 0;
+    unsigned out[78] = {}, bytes = 0;
     switch (a[0])
     {
     case 0:    // SystemBasicInformation
@@ -937,6 +965,10 @@ unsigned Kernel::NtQuerySystemInformation(Thread &, const unsigned *a)
         out[0] = 6 << 16, out[1] = 0x0800, out[2] = 0x3fff;
         bytes = 12;
         break;
+    case 2:    // SystemPerformanceInformation: half of the 512 MB is free
+        out[11] = 0x10000, out[12] = 0x8000, out[13] = 0x40000, out[14] = 0x8000;
+        bytes = 312;
+        break;
     case 3:    // SystemTimeOfDayInformation
     {
         const unsigned long long now = SystemTime(), start = now - InterruptTime();
@@ -945,6 +977,8 @@ unsigned Kernel::NtQuerySystemInformation(Thread &, const unsigned *a)
         bytes = 32;
         break;
     }
+    case 9: bytes = 4; break;       // SystemFlagsInformation: NtGlobalFlag is 0
+    case 50: out[0] = 0x80000000, bytes = 4; break;    // SystemRangeStartInformation
     case 0x23: bytes = 2; break;    // SystemKernelDebuggerInformation: none
     default:
     {
@@ -1026,4 +1060,104 @@ unsigned Kernel::NtPrivilegeCheck(Thread &, const unsigned *a) { return memory->
 unsigned Kernel::NtPrivilegeObjectAuditAlarm(Thread &, const unsigned *) { return Success; }
 unsigned Kernel::NtNotifyChangeKey(Thread &, const unsigned *) { return Pending; }    // nothing tells of changes yet
 unsigned Kernel::NtAlertThread(Thread &, const unsigned *) { return Success; }
+// ------------------------------------------------------------- global atoms
+std::map<unsigned, Kernel::Atom>::iterator Kernel::AtomNamed(const std::u16string &name)
+{
+    auto same = [](char16_t a, char16_t b) {
+        auto fold = [](char16_t c) { return c >= u'a' && c <= u'z' ? char16_t(c - 32) : c; };
+        return fold(a) == fold(b);
+    };
+    return std::find_if(atoms.begin(), atoms.end(), [&](const auto &one) {
+        return std::equal(name.begin(), name.end(), one.second.name.begin(), one.second.name.end(), same);
+    });
+}
+unsigned Kernel::NtAddAtom(Thread &, const unsigned *a)    // (name, bytes, atom)
+{
+    std::u16string name(std::min(a[1], 512u) / 2, 0);
+    if (a[1] > 510 || name.empty())
+        return a[1] ? InvalidParameter : 0xc0000033;    // STATUS_OBJECT_NAME_INVALID
+    if (!memory->Read(a[0], name.data(), unsigned(name.size() * 2)))
+        return AccessViolation;
+    auto found = AtomNamed(name);
+    if (found == atoms.end())
+    {
+        unsigned number = 0xc000;
+        while (atoms.count(number))
+            ++number;
+        if (number > 0xffff)
+            return NoMemory;
+        found = atoms.emplace(number, Atom{name, 0}).first;
+    }
+    ++found->second.uses;
+    return !a[2] || memory->Put(a[2], (unsigned short)found->first) ? Success : AccessViolation;
+}
+unsigned Kernel::NtFindAtom(Thread &, const unsigned *a)
+{
+    std::u16string name(std::min(a[1], 512u) / 2, 0);
+    if (!memory->Read(a[0], name.data(), unsigned(name.size() * 2)))
+        return AccessViolation;
+    const auto found = AtomNamed(name);
+    if (found == atoms.end())
+        return ObjectNameNotFound;
+    return !a[2] || memory->Put(a[2], (unsigned short)found->first) ? Success : AccessViolation;
+}
+unsigned Kernel::NtDeleteAtom(Thread &, const unsigned *a)
+{
+    const unsigned number = a[0] & 0xffff;
+    if (number && number < 0xc000)
+        return Success;    // a number that stands for itself
+    const auto found = atoms.find(number);
+    if (found == atoms.end())
+        return InvalidHandle;
+    if (!--found->second.uses)
+        atoms.erase(found);
+    return Success;
+}
+unsigned Kernel::NtQueryInformationAtom(Thread &, const unsigned *a)    // (atom, class, out, size, needed)
+{
+    if (a[1])
+        return 0xc0000003;    // STATUS_INVALID_INFO_CLASS
+    const auto found = atoms.find(a[0] & 0xffff);
+    if (found == atoms.end())
+        return InvalidHandle;
+    // Uses, flags, bytes, and the name with a zero.
+    const auto &[name, uses] = found->second;
+    std::vector<unsigned short> out{(unsigned short)uses, 0, (unsigned short)(name.size() * 2)};
+    out.insert(out.end(), name.begin(), name.end());
+    out.push_back(0);
+    const unsigned bytes = unsigned(out.size() * 2);
+    if (a[4] && !memory->Put(a[4], bytes))
+        return AccessViolation;
+    if (a[3] < bytes)
+        return 0xc0000004;    // STATUS_INFO_LENGTH_MISMATCH
+    return memory->Write(a[2], out.data(), bytes) ? Success : AccessViolation;
+}
+// --------------------------------------------------------- small questions
+unsigned Kernel::NtAccessCheck(Thread &, const unsigned *a)
+{
+    // (descriptor, token, access, mapping, privileges, their size, granted,
+    // status). There is no security yet: everybody is the system.
+    unsigned mapping[4], granted = a[2] & 0x0dffffff;
+    if (!memory->Get(a[3], mapping))
+        return AccessViolation;
+    for (int i = 0; i < 4; ++i)
+        if (a[2] & (0x80000000u >> i))
+            granted |= mapping[i];
+    if (a[2] & 0x02000000)    // MAXIMUM_ALLOWED
+        granted |= mapping[3];
+    granted &= 0x01ffffff;
+    return memory->Put(a[6], granted) && memory->Put(a[7], unsigned(Success)) ? Success : AccessViolation;
+}
+unsigned Kernel::NtQueryInformationJobObject(Thread &, const unsigned *a)
+{
+    return a[0] ? InvalidHandle : 0xc0000022;    // STATUS_ACCESS_DENIED: the process is in no job
+}
+unsigned Kernel::NtQueryTimerResolution(Thread &, const unsigned *a)    // (coarsest, finest, now), 100 ns each
+{
+    return memory->Put(a[0], 156250u) && memory->Put(a[1], 10000u) && memory->Put(a[2], 10000u) ? Success : AccessViolation;
+}
+unsigned Kernel::NtSetTimerResolution(Thread &, const unsigned *a)    // (wanted, set, now): always the finest
+{
+    return memory->Put(a[2], 10000u) ? Success : AccessViolation;
+}
 } // namespace Nt
