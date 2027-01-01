@@ -48,7 +48,7 @@ def build_runner(env, window=False):
     fex = native_app.process_engine() == 'fex'
     library = ROOT / 'build/unicorn-host/lib' / ('libunicorn.2.dylib' if sys.platform == 'darwin' else 'libunicorn.so.2')
     sources = [ROOT / ('tools/nt_window.cpp' if window else 'tools/nt_run.cpp'), *sorted((ROOT / 'src/nt').glob('*.cpp')), ROOT / 'src/x86_cpu.cpp',
-               ROOT / 'src/x86_cpu_unicorn.cpp', ROOT / 'src/x86_address_space.cpp']
+               ROOT / 'src/x86_cpu_unicorn.cpp', *(ROOT / 'src' / f'{part}.cpp' for part in ('sound_mixer', 'sound_synth', 'sound_microphone', 'pc_speaker')), ROOT / 'src/x86_address_space.cpp']
     flags, extra = ['-std=c++20', '-O2', '-g'], []
     sdl = {option: subprocess.check_output(['sdl2-config', option], text=True).split() if window else [] for option in ('--cflags', '--libs')}
     if fex:
@@ -65,7 +65,7 @@ def build_runner(env, window=False):
         target = objects / (source.stem + '.o')
         if not target.exists() or target.stat().st_mtime < max(newest, source.stat().st_mtime):
             warnings = ['-Wall', '-Wextra'] if source.parent.name == 'nt' else ['-w']
-            own = sdl['--cflags'] if source.name == 'nt_window.cpp' else []
+            own = [*sdl['--cflags'], '-DNEO98_MICROPHONE_WITHOUT_PERMISSION'] if source.name == 'nt_window.cpp' else []
             subprocess.run(['clang++', *flags, *own, *warnings, '-c', str(source), '-o', str(target)], cwd=ROOT, env=env, check=True)
         return str(target)
     with ThreadPoolExecutor(4) as pool:

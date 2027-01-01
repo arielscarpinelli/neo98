@@ -5,7 +5,9 @@
 // where macOS wants it. --events is for the tests: it reads lines of input
 // (see Player), and can save what the window shows.
 #include "../src/nt/nt_kernel.h"
+#include "host_net.h"
 #include "../src/usb_keys.h"
+#include "host_audio.h"
 #include <SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -246,6 +248,10 @@ int main(int count, char **arguments)
         fprintf(stderr, "No window: %s\n", SDL_GetError());
         return 125;
     }
+    static HostNet::PosixSockets sockets;
+    NetHost::Install(&sockets);
+    static HostAudio::Device loudspeaker;    // opened with the first sound
+    loudspeaker.Install();
     // Other threads than the first get little stack; the kernel is used to more.
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);

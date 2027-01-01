@@ -154,6 +154,9 @@ struct PipeRequest : Object    // what an end was asked and has not done yet
     bool done = false;
     bool Signaled(const Thread &) const override { return done; }
 };
+struct Endpoint;       // a socket
+struct NetRequest;
+struct Echo;
 struct PipeName : Object
 {
     PipeName() : Object(Kind::Other) {}
@@ -394,6 +397,7 @@ class Kernel
     // Handles and names
     unsigned NewHandle(ObjectRef object, unsigned access = 0x1f0fff);
     std::u16string Resolve(const std::u16string &name);
+    std::u16string DeviceName(const std::u16string &name);
     ObjectRef Named(const std::u16string &name, bool follow);
     void SetName(const ObjectRef &object, const std::u16string &name);
     void MakeNames();
@@ -512,6 +516,40 @@ class Kernel
     unsigned Granted(unsigned descriptor, const Token &token, unsigned access, unsigned map, unsigned &granted, unsigned &verdict);
     unsigned long long NewLuid();
     unsigned SecurityControl(unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
+    void Prepare(PipeRequest &request, Thread &thread, const unsigned *arguments, unsigned buffer, unsigned bytes);
+    void CompleteRequest(PipeRequest &request, unsigned status, const std::vector<unsigned char> &bytes, unsigned count,
+                         const std::shared_ptr<Completion> &completion, unsigned key);
+    // The network (nt_net.cpp)
+    std::vector<std::weak_ptr<Endpoint>> endpoints;
+    std::vector<std::shared_ptr<NetRequest>> polls;
+    unsigned OpenNetwork(const std::u16string &name, const unsigned *arguments);
+    unsigned NetworkControl(Thread &thread, const ObjectRef &object, const unsigned *arguments);
+    unsigned ProtocolControl(Endpoint *end, unsigned code, unsigned in, unsigned in_size, unsigned room, std::vector<unsigned char> &out);
+    unsigned TransferSocket(Thread &thread, KernelObject &object, const unsigned *arguments, bool write);
+    std::shared_ptr<NetRequest> NewNetRequest(Thread &thread, const unsigned *arguments);
+    void FinishNet(Endpoint &end, NetRequest &request, unsigned status, unsigned count, const std::vector<unsigned char> &bytes = {});
+    bool ReadAddress(unsigned at, unsigned &host, unsigned &port);
+    bool ReadPieces(NetRequest &request, unsigned at, unsigned count);
+    bool Gather(NetRequest &request);
+    bool Scatter(NetRequest &request, const std::vector<unsigned char> &bytes, const unsigned char *from);
+    unsigned BindSocket(Endpoint &end, unsigned address, unsigned port);
+    unsigned SendDatagram(Endpoint &end, NetRequest &request, unsigned address, unsigned port);
+    bool TryReceive(Endpoint &end, NetRequest &request);
+    bool TrySend(Endpoint &end, NetRequest &request);
+    bool TryAccept(Endpoint &end, NetRequest &request);
+    bool TryPoll(NetRequest &request);
+    bool PollNetwork();
+    void DescribeNetwork();
+    std::vector<std::shared_ptr<Echo>> echoes;
+    unsigned SendEcho(Thread &thread, const unsigned *arguments);
+    bool TryEcho(Echo &echo);
+    void CancelNetwork(const Thread *thread, KernelObject &object);
+    void LeaveNetwork(const Process &process);
+    bool SetSocketCompletion(Object &object, std::shared_ptr<Completion> port, unsigned key);
+    std::vector<std::weak_ptr<Object>> streams;    // of sound
+    ObjectRef NewSoundStream();
+    bool PollSound();
+    unsigned SoundControl(Object &stream, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
     unsigned DeviceControl(const std::u16string &device, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
     ObjectRef FromBody(unsigned body);
     ObjectRef Waitable(unsigned address);

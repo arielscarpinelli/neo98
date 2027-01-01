@@ -35,6 +35,20 @@ std::u16string Kernel::Resolve(const std::u16string &name)
     }
     return path;
 }
+// The name of a device, where the last part may be a link too: \\??\\NUL.
+std::u16string Kernel::DeviceName(const std::u16string &name)
+{
+    std::u16string path = Resolve(name);
+    for (int depth = 0; depth < 16; ++depth)
+    {
+        const auto found = names.find(path);
+        const auto object = found == names.end() ? nullptr : found->second.lock();
+        if (!object || object->kind != Kind::Link)
+            break;
+        path = Resolve(static_cast<Link &>(*object).target);
+    }
+    return path;
+}
 ObjectRef Kernel::Named(const std::u16string &name, bool follow)
 {
     std::u16string path = Resolve(name);
@@ -70,6 +84,7 @@ void Kernel::MakeNames()
     };
     link(u"\\DosDevices", u"\\??");
     link(u"\\??\\C:", u"\\Device\\HarddiskVolume1");
+    link(u"\\??\\NeoSound", u"\\Device\\NeoSound");
     link(u"\\SystemRoot", u"\\Device\\HarddiskVolume1\\WINDOWS");
     StartSecurity();
 }

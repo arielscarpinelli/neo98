@@ -59,12 +59,15 @@ def sections(data):
     return out
 
 
+def expander(setup):
+    """Puts in the texts of the disc's language: %XPStartU% is Windows XP Startup.wav."""
+    strings = {name.lower(): fields[0] for name, fields in setup['strings'] if fields}
+    return lambda text: re.sub('%([^%]*)%', lambda m: strings.get(m[1].lower(), m[0]), text)
+
+
 def folders_of(setup):
     """The folders under WINDOWS by their numbers."""
-    strings = {name.lower(): fields[0] for name, fields in setup['strings'] if fields}
-
-    def expand(text):
-        return re.sub('%([^%]*)%', lambda m: strings.get(m[1].lower(), m[0]), text)
+    expand = expander(setup)
     known = {}
 
     def one_spelling(path):
@@ -92,14 +95,14 @@ def chosen(setup):
 
 def plan(setup, folders):
     """(name on the disc, place under WINDOWS) for a new installation."""
-    files = {}
+    files, expand = {}, expander(setup)
     for section in ('sourcedisksfiles', 'sourcedisksfiles.x86'):
         for name, fields in setup.get(section, ()):
             fields += [''] * (11 - len(fields))
             # The disposition of a new installation: 0 or nothing to copy, 1
             # only over an older file, 2 unless there is one, 3 not at all.
             if fields[7] in folders and fields[9] in ('', '0', '2'):
-                files[name.lower(), fields[7]] = (folders[fields[7]], fields[10] or name.lower())
+                files[name.lower(), fields[7]] = (folders[fields[7]], expand(fields[10]) or name.lower())
     return [*chosen(setup).items()] + [(name, f'{folder}/{target}' if folder else target) for (name, _), (folder, target) in files.items()]
 
 

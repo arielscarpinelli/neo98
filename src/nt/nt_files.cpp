@@ -162,6 +162,10 @@ unsigned Kernel::ReadWhole(const File &file, std::vector<unsigned char> &bytes)
     }
     return Success;
 }
+static bool IsNetwork(std::u16string_view device)
+{
+    return device == u"\\DEVICE\\AFD" || device.starts_with(u"\\DEVICE\\AFD\\") || device == u"\\DEVICE\\TCP" || device == u"\\DEVICE\\UDP" || device == u"\\DEVICE\\IP";
+}
 unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, unsigned block, unsigned disposition,
                           unsigned choices, unsigned wanted)
 {
@@ -188,8 +192,16 @@ unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, un
         const unsigned opened[2] = {Success, 1};
         return memory->Put(block, opened) && memory->Put(out, NewHandle(device, access)) ? Success : AccessViolation;
     }
+    if (DeviceName(name) == u"\\DEVICE\\NEOSOUND")
+    {
+        const unsigned opened[2] = {Success, 1};
+        return memory->Put(block, opened) && memory->Put(out, NewHandle(NewSoundStream(), access)) ? Success : AccessViolation;
+    }
     bool exists, parent;
     const std::string path = HostPath(name, exists, parent);
+    // A device that is not there, like those of NETBT.SYS.
+    if (const auto device = DeviceName(name); (device.starts_with(u"\\DEVICE\\") && !device.starts_with(u"\\DEVICE\\HARDDISKVOLUME")) || (device.starts_with(u"\\??\\") && device.find(u'\\', 4) == device.npos))
+        return ObjectNameNotFound;
     if (path.empty() || !parent)
         return ObjectPathNotFound;
     struct stat info = {};
@@ -292,8 +304,25 @@ unsigned Kernel::NtDeleteFile(Thread &, const unsigned *a)
         return parent ? unsigned(ObjectNameNotFound) : 0xc000003a;    // STATUS_OBJECT_PATH_NOT_FOUND
     return remove(path.c_str()) ? AccessDenied : Success;
 }
-unsigned Kernel::NtCreateFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], a[7], a[8], a[5]); }
-unsigned Kernel::NtOpenFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], 1, a[5]); }
+unsigned Kernel::NtCreateFile(Thread &, const unsigned *a)
+{
+    std::u16string name;
+    if (const unsigned status = ReadName(a[2], name))
+        return status;
+    if (const auto device = DeviceName(name); IsNetwork(device))
+        return OpenNetwork(device, a);
+    return OpenFile(a[0], a[1], a[2], a[3], a[7], a[8], a[5]);
+}
+unsigned Kernel::NtOpenFile(Thread &, const unsigned *a)
+{
+    std::u16string name;
+    if (const unsigned status = ReadName(a[2], name))
+        return status;
+    const unsigned create[11] = {a[0], a[1], a[2], a[3]};
+    if (const auto device = DeviceName(name); IsNetwork(device))
+        return OpenNetwork(device, create);
+    return OpenFile(a[0], a[1], a[2], a[3], 1, a[5]);
+}
 // A transfer is over: tells those who wait for it.
 unsigned Kernel::Transferred(Thread &thread, File &file, const unsigned *a, unsigned status, unsigned done)
 {
@@ -349,12 +378,16 @@ unsigned Kernel::NtReadFile(Thread &thread, const unsigned *a)
         return ReadPipe(thread, *end, a);
     if (const auto device = std::dynamic_pointer_cast<InputDevice>(Referenced(thread, a[0])))
         return ReadInput(thread, *device, a);
+    if (const auto end = std::dynamic_pointer_cast<KernelObject>(Referenced(thread, a[0])); end && end->name == u"\\Device\\Afd")
+        return TransferSocket(thread, *end, a, false);
     return Transfer(thread, a, false);
 }
 unsigned Kernel::NtWriteFile(Thread &thread, const unsigned *a)
 {
     if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
         return WritePipe(thread, *end, a);
+    if (const auto end = std::dynamic_pointer_cast<KernelObject>(Referenced(thread, a[0])); end && end->name == u"\\Device\\Afd")
+        return TransferSocket(thread, *end, a, true);
     return Transfer(thread, a, true);
 }
 // One transfer whose pages lie apart: a list of their addresses, 64 bits each.
@@ -489,6 +522,14 @@ unsigned Kernel::NtSetInformationFile(Thread &thread, const unsigned *a)
     if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
         return SetPipe(*end, a);
     unsigned status;
+    if (const auto socket = Referenced(thread, a[0]); socket && a[4] == 30 && socket->name == u"\\Device\\Afd")
+    {
+        unsigned words[2];
+        if (!memory->Get(a[2], words))
+            return AccessViolation;
+        const auto port = Get<Completion>(words[0], Kind::Completion, status);
+        return port ? (SetSocketCompletion(*socket, port, words[1]), memory->Put(a[1], std::array<unsigned, 2>{}) ? Success : AccessViolation) : status;
+    }
     const auto file = Get<File>(a[0], Kind::File, status);
     if (!file)
         return status;

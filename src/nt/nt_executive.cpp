@@ -1288,9 +1288,12 @@ unsigned Kernel::NtDeviceIoControlFile(Thread &thread, const unsigned *a)
     const auto object = Referenced(thread, a[0]);
     if (!object)
         return InvalidHandle;
+    if (object->name == u"\\Device\\Afd" || object->name == u"\\Device\\Tcp" || object->name == u"\\Device\\Ip")
+        return NetworkControl(thread, object, a);
     unsigned returned = 0;
     const auto input = std::dynamic_pointer_cast<InputDevice>(object);
     const unsigned status = input ? InputControl(*input, a[5], a[8], a[9], returned)
+                            : object->name == u"\\Device\\NeoSound" ? SoundControl(*object, a[5], a[6], a[7], a[8], a[9], returned)
                                   : DeviceControl(object->name, a[5], a[6], a[7], a[8], a[9], returned);
     const unsigned result[2] = {status, returned};
     return memory->Put(a[4], result) ? status : unsigned(AccessViolation);
@@ -1299,6 +1302,8 @@ unsigned Kernel::NtCancelIoFile(Thread &thread, const unsigned *a)
 {
     if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
         CancelPipe(thread, *end);
+    else if (const auto socket = std::dynamic_pointer_cast<KernelObject>(Referenced(thread, a[0])))
+        CancelNetwork(&thread, *socket);
     const unsigned result[2] = {};
     return memory->Put(a[1], result) ? Success : AccessViolation;
 }

@@ -17,10 +17,12 @@ if __name__ == '__main__':
     if _sys.platform != 'darwin' and _platform.machine() != 'aarch64':
         print('SKIP: the Unicorn, FEX and ARM64 engines run on ARM64 hosts only; Linux x64 runs x86 code natively')
         _sys.exit(77)
+import array
 import concurrent.futures
 import subprocess
 import sys
 import tempfile
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,11 +45,28 @@ def points(path, color=None):
     return sum(one == color if color else one != desktop for one in seen)
 
 
+def tones(path):
+    """The sound that was recorded, in seconds: of 441 Hz, and of anything else."""
+    with wave.open(str(path)) as file:
+        left = array.array('h', file.readframes(file.getnframes()))[0::2]
+    tone = other = 0
+    for at in range(0, len(left) - 441, 441):    # pieces of 10 ms
+        piece = left[at:at + 441]
+        if max(piece) - min(piece) > 200:
+            rises = sum(a <= 0 < b for a, b in zip(piece, piece[1:]))
+            tone, other = (tone + 1, other) if 4 <= rises <= 5 and max(piece) > 5000 else (tone, other + 1)
+    return tone / 100, other / 100
+
+
 # The name, the program, the script (a picture is {1} or {2}), and the checks:
 # functions of the log, the pictures and the folder for files.
 CASES = {
     'window': ('C:\\WINDOW.EXE', [], {
         'the program draws its window and ends': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log,
+    }),
+    'sound': ('C:\\TONE.EXE', [], {
+        'WINMM plays waves and a note': lambda log, one, two, out: '  ok   and closes' in log and '  BAD  ' not in log,
+        'a second of 441 Hz is heard, and the note': lambda log, one, two, out: 0.95 <= tones(out / 'sound.wav')[0] <= 1.1 and tones(out / 'sound.wav')[1] > 0.3,
     }),
     'notepad': (SYSTEM + 'notepad.exe', ['2500 screen {1}', '100 type Typed with the keyboard', '700 screen {2}', *ALT_F4, '700 type n', '8000 end'], {
         'Notepad shows a white page': lambda log, one, two, out: points(one, (255, 255, 255)) > 100000,
@@ -76,9 +95,11 @@ CASES = {
 def run(name, runner, disk, trace):
     program, script, checks = CASES[name]
     with tempfile.TemporaryDirectory() as folder:
-        disk = nt_disk.linked(disk, folder, {'winlogon.exe': runner.parent / 'winlogon.exe'})
-        (disk / 'WINDOW.EXE').unlink(missing_ok=True)
-        (disk / 'WINDOW.EXE').symlink_to((runner.parent / 'window.exe').resolve())
+        disk = nt_disk.linked(disk, folder, {'winlogon.exe': runner.parent / 'winlogon.exe',
+                                            'neosound.drv': runner.parent / 'neosound.drv'})
+        for made in ('window.exe', 'tone.exe'):
+            (disk / made.upper()).unlink(missing_ok=True)
+            (disk / made.upper()).symlink_to((runner.parent / made).resolve())
         out = disk / 'OUT'
         out.mkdir()
         one, two, steps = out / '1.bmp', out / '2.bmp', out / 'script.txt'
@@ -88,7 +109,7 @@ def run(name, runner, disk, trace):
             # In what is typed a backslash and an n are the Enter key.
             text = text.replace(word, value.replace('\\', '\\\\') if word == '{out}' else value)
         steps.write_text(text)
-        command = [str(runner), *trace, '--system', '--userinit', program, '--limit', '3000000', *(['--script', str(steps)] if script else []),
+        command = [str(runner), *trace, '--sound', str(out / 'sound.wav'), '--system', '--userinit', program, '--limit', '3000000', *(['--script', str(steps)] if script else []),
                    str(disk), SYSTEM + 'smss.exe']
         try:
             result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=100)
@@ -112,6 +133,8 @@ def main():
     runner = test_nt_probe.build_runner(neo98.tool_environment())
     nt_build.build(ROOT / 'tools/nt_logon.c', runner.parent / 'winlogon.exe', test_nt_probe.tool, runner.parent)
     nt_build.build(ROOT / 'tools/nt_window.c', runner.parent / 'window.exe', test_nt_probe.tool, runner.parent)
+    nt_build.build(ROOT / 'tools/nt_tone.c', runner.parent / 'tone.exe', test_nt_probe.tool, runner.parent)
+    nt_build.build(ROOT / 'tools/nt_sound_driver.c', runner.parent / 'neosound.drv', test_nt_probe.tool, runner.parent, library=True)
     good = True
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         for name, (log, found) in zip(names, pool.map(lambda name: run(name, runner, disk, trace), names)):

@@ -34,19 +34,29 @@ std::shared_ptr<PipeRequest> Kernel::NewRequest(Thread &thread, const unsigned *
 {
     // a: (file, event, apc, context, status block, ...)
     const auto request = std::make_shared<PipeRequest>();
-    request->thread = thread.id;
-    request->process = now;
-    request->apc = {a[2], a[3], a[4], 0};
-    request->buffer = buffer;
-    request->bytes = bytes;
-    unsigned status;
-    if (a[1] && (request->event = Get<Event>(a[1], Kind::Event, status)))
-        request->event->Set(false);
+    Prepare(*request, thread, a, buffer, bytes);
     return request;
+}
+void Kernel::Prepare(PipeRequest &request, Thread &thread, const unsigned *a, unsigned buffer, unsigned bytes)
+{
+    request.thread = thread.id;
+    request.process = now;
+    request.apc = {a[2], a[3], a[4], 0};
+    request.buffer = buffer;
+    request.bytes = bytes;
+    unsigned status;
+    if (a[1] && (request.event = Get<Event>(a[1], Kind::Event, status)))
+        request.event->Set(false);
 }
 void Kernel::FinishRequest(PipeEnd &end, PipeRequest &request, unsigned status, const std::vector<unsigned char> &bytes, unsigned count)
 {
-    request.done = end.idle = true;
+    end.idle = true;
+    CompleteRequest(request, status, bytes, count, end.completion, end.completion_key);
+}
+void Kernel::CompleteRequest(PipeRequest &request, unsigned status, const std::vector<unsigned char> &bytes, unsigned count,
+                             const std::shared_ptr<Completion> &completion, unsigned key)
+{
+    request.done = true;
     request.status = status;
     if (request.process->done)
         return;
@@ -67,8 +77,8 @@ void Kernel::FinishRequest(PipeEnd &end, PipeRequest &request, unsigned status, 
         if (const auto thread = ThreadById(request.thread))
             (thread->in_kernel ? thread->kernel_apcs : thread->apcs).push_back(request.apc);
     }
-    else if (end.completion && request.apc.context)
-        end.completion->packets.push_back({end.completion_key, request.apc.context, status, count});
+    else if (completion && request.apc.context)
+        completion->packets.push_back({key, request.apc.context, status, count});
     Wake();
 }
 unsigned Kernel::AwaitRequest(Thread &thread, PipeEnd &end, const std::shared_ptr<PipeRequest> &request)

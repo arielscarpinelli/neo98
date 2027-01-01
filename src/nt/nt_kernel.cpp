@@ -663,6 +663,7 @@ void Kernel::FinishProcess(Process &process)
         if (one.get() == &process)
             spent.push_back(one);
     LeaveJob(process);
+    LeaveNetwork(process);
     // Its handles are closed. They go at the end of this function, when the
     // table is empty already: what they let go may look at it.
     const auto closed = std::move(process.handles);
@@ -888,9 +889,10 @@ void Kernel::Schedule()
         return;
     for (;;)
     {
+        bool sleeping = PollSound();
+        sleeping |= PollNetwork();
         Wake();
-        bool sleeping = false;
-        unsigned long long next = ~0ull;
+        unsigned long long next = sleeping ? InterruptTime() + 50000 : ~0ull;    // 5 ms
         for (size_t i = 0; i < threads.size(); ++i)
         {
             Thread &thread = *threads[(turn + i) % threads.size()];

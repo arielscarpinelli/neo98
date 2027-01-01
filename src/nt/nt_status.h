@@ -18,7 +18,7 @@ enum Status : unsigned
     ObjectNameNotFound = 0xc0000034, ObjectNameCollision = 0xc0000035, ObjectPathNotFound = 0xc000003a,
     InvalidPageProtection = 0xc0000045, MutantNotOwned = 0xc0000046, SemaphoreLimit = 0xc0000047,
     SectionTooBig = 0xc0000040, InvalidImage = 0xc000007b, IntegerDivide = 0xc0000094, PrivilegedInstruction = 0xc0000096,
-    FileIsDirectory = 0xc00000ba, NotADirectory = 0xc0000103, ThreadIsTerminating = 0xc000004b,
+    FileIsDirectory = 0xc00000ba, NotSupported = 0xc00000bb, NotADirectory = 0xc0000103, ThreadIsTerminating = 0xc000004b,
     FreeVmNotAtBase = 0xc000009f, MemoryNotAllocated = 0xc00000a0,
 };
 inline bool Good(unsigned status) { return int(status) >= 0; }

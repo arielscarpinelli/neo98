@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tools')]
 import neo98  # noqa: E402
+import nt_build  # noqa: E402
 import test_nt_probe  # noqa: E402
 
 
@@ -27,6 +28,7 @@ def main():
     if not (options.disk / 'WINDOWS/system32/config/neoxp.registry').is_file():
         raise SystemExit(f'{options.disk} holds no installed Windows')
     runner = test_nt_probe.build_runner(neo98.tool_environment(), window=True)
+    nt_build.sound_driver(options.disk, test_nt_probe.tool, runner.parent)
     log = options.disk.parent / 'window.log'
     with open(log, 'w') as file:
         done = subprocess.run([str(runner), *(['--events', str(options.events)] if options.events else []), str(options.disk)],

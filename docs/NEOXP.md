@@ -298,10 +298,55 @@ Left out, and needed later:
 
 - Linux. Nothing was run there yet, and on x64 there is still no engine for
   kernel code (see phase 3).
-- Setup cannot prepare the network, and there is no network and no sound.
+- Setup cannot prepare the network.
 - `NtLoadDriver`. Nobody is told of changes in folders or keys, so Explorer does
   not show new files by itself.
 - Access lists are read where a service asks for a check. The kernel's own
   objects, files and keys are still open to everybody.
 - The window sends the keys of an American keyboard.
 - Priorities of threads.
+
+## Phase 5, begun: sound and network
+
+```sh
+build/analysis-venv/bin/python tools/test_nt_gui.py sound
+build/analysis-venv/bin/python tools/test_nt_network.py [--disk FOLDER]
+```
+
+`nt-run --sound FILE.WAV` keeps the first two minutes of what is heard.
+
+Sound:
+
+- WINMM.DLL is the original one. Under it is a driver of our own, NEOSOUND.DRV
+  (`tools/nt_sound_driver.c`), which `tools/nt_window.py` puts on the disk. The
+  kernel names it in the registry when it is there.
+- `\Device\NeoSound` (`src/nt/nt_sound.cpp`) hands waves and notes to the mixer
+  and the synthesizer Neo98 has too.
+
+Network:
+
+- WS2_32.DLL, MSWSOCK.DLL, DNSAPI.DLL, IPHLPAPI.DLL and PING.EXE are the
+  original ones. `src/nt/nt_net.cpp` stands in for AFD.SYS and TCPIP.SYS over
+  the host's sockets (`tools/host_net.h`).
+- The card has the address of the host's. Names go to 10.0.2.3, which is the
+  host's resolver.
+- What Windows listens on is reached from this host only. This Windows gets no
+  security updates. A port the host does not give, such as those below 1024,
+  becomes another one there; programs inside Windows still see the one they
+  asked for. Programs in Windows do reach what listens on 127.0.0.1 of the host.
+
+The socket test passes on FEX and on Unicorn, and so does the sound test. Windows
+plays its startup sound, 3D Pinball is heard, `ping google.com` is answered and
+Internet Explorer 6 shows http://example.com. All of it on macOS only.
+
+Left out, and needed later:
+
+- Recording, the volume control of the tray (there is no mixer device), and the
+  instruments of GM.DLS: notes are played by the plain voices of Neo98.
+- DirectSound was not tried.
+- AcceptEx, multicast, raw sockets, IPv6, NetBIOS and shared folders.
+  Internet Explorer 6 knows none of today's encryption, so most https pages will
+  not open.
+- While a program waits for the network or plays, the kernel looks every 5 ms.
+- Device Manager is empty: there is no plug and play, and no device tree.
+- One thread of Windows runs at a time, on one processor of the host.
