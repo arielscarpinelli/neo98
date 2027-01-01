@@ -42,6 +42,34 @@ sound card, and with the same DLLs on this port.
   hardware is `DSERR_INVALIDCALL`, buffers in software work.
   `tools/test_dsound_voice_capacity_host.py` checks exactly that there.
 
+## Programs with the Direct3D of DirectX 5 and older
+
+The runtime of Windows 98 SE leaves two things to the driver of the card when
+a program makes its device with `IDirect3D2` or older:
+
+- **Texture formats.** Such a program looks for the red, green and blue mask
+  of every format it is told, and some never end the search in the empty mask
+  of a compressed format. The driver names the compressed
+  formats last and takes them from the list while the device made last is one
+  of DirectX 5 or older (`Application::HalOfferFormats`); the devices of
+  DirectX 6 and later see all of them. The runtime of DirectX 7 does the same
+  by itself. Test: `tools/test_old_texture_formats_host.py`.
+- **Texture states.** The render states for the filters, the addressing, the
+  border colour and the bias of the mip levels (`D3DRENDERSTATE_TEXTUREMAG`,
+  `TEXTUREMIN`, `TEXTUREADDRESS`, `TEXTUREADDRESSU` and `V`, `BORDERCOLOR`,
+  `MIPMAPLODBIAS`, `ANISOTROPY`) reach the driver untranslated. The driver
+  takes them as the states of stage 0. The names of `TEXTUREMIN` put the
+  filter between the mip levels first: `MIPLINEAR` is a linear filter within
+  the nearest level, `LINEARMIPNEAREST` the nearest pixel mixed from two
+  levels. Test: `tools/test_old_texture_states_host.py`, which compares the
+  pictures with those of the same filters set by stage.
+
+Programs of that time also ask the processor for its maker instead of its
+abilities and use 3DNow! on everything that says `AuthenticAMD`. An AMD
+processor without 3DNow!, which is every one since 2011, therefore answers
+`CPUID` with the other maker's name, where the processor lets the host answer
+at all (`NativeCpu::CpuidInstruction` in `tools/host_native_cpu.cpp`).
+
 ## A card without bump mapping
 
 The 3D card of this port offers environment bump mapping, which few cards of
