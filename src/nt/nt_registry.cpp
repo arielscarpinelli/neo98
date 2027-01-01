@@ -112,7 +112,7 @@ void Kernel::StartRegistry()
     const auto video = make({u"MACHINE", u"HARDWARE", u"DEVICEMAP", u"VIDEO"});
     video->SetValue(u"\\Device\\Video0", 1, text_of(place));
     video->SetValue(u"MaxObjectNumber", 4, {0, 0, 0, 0});
-    DescribeNetwork();
+    const bool network = DescribeNetwork();
     // The driver for WINMM.DLL, where the tools have put it on the disk.
     bool there, folder;
     HostPath(u"\\SystemRoot\\system32\\neosound.drv", there, folder);
@@ -122,6 +122,7 @@ void Kernel::StartRegistry()
         for (const char16_t *kind : {u"wave", u"midi"})
             drivers->SetValue(kind, 1, text_of(u"neosound.drv"));
     }
+    DescribeDevices(there, network);
     const auto session = make({u"MACHINE", u"SYSTEM", u"CurrentControlSet", u"Control", u"Session Manager"});
     const unsigned timeout = 2592000;    // the default of Windows XP, in seconds
     std::vector<unsigned char> data(4);

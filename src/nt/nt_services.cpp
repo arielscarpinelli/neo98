@@ -1222,8 +1222,7 @@ unsigned Kernel::NtPowerInformation(Thread &, const unsigned *a)
     out[0] = 1;    // a power button, or the mains
     return a[4] < bytes ? BufferTooSmall : memory->Write(a[3], out, bytes) ? Success : AccessViolation;
 }
-// The devices here have no drivers that could come and go.
-unsigned Kernel::NtPlugPlayControl(Thread &, const unsigned *) { return 0xc000000e; }    // STATUS_NO_SUCH_DEVICE
+// No device comes or goes while Windows runs.
 unsigned Kernel::NtGetPlugPlayEvent(Thread &thread, const unsigned *)
 {
     return WaitThen(thread, {std::make_shared<Event>()}, 0, [](unsigned status) { return status; });

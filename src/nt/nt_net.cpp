@@ -198,7 +198,7 @@ unsigned Kernel::OpenNetwork(const std::u16string &name, const unsigned *a)
     else
     {
         made = std::make_shared<KernelObject>(types["File"]);
-        made->name = name == u"\\DEVICE\\IP" ? u"\\Device\\Ip" : u"\\Device\\Tcp";
+        made->name = name == u"\\DEVICE\\IP" ? u"\\Device\\Ip" : name.starts_with(u"\\DEVICE\\{") ? u"\\Device\\Card" : u"\\Device\\Tcp";
     }
     const unsigned opened[2] = {Success, 1};
     return memory->Put(a[3], opened) && memory->Put(a[0], NewHandle(made, a[1])) ? Success : AccessViolation;
@@ -716,6 +716,12 @@ unsigned Kernel::NetworkControl(Thread &thread, const ObjectRef &object, const u
     const auto end = std::dynamic_pointer_cast<Endpoint>(object);
     if (a[5] == 0x120000)
         return SendEcho(thread, a);
+    if (object->name == u"\\Device\\Card")
+    {
+        std::vector<unsigned char> out;
+        const unsigned status = CardControl(a[5], a[6], a[7], out);
+        return answer(status, out.data(), unsigned(out.size()));
+    }
     if (!end || a[5] >> 12 == 0x120 || a[5] >> 12 == 0x128)    // of TCPIP.SYS
     {
         std::vector<unsigned char> out;
@@ -1147,6 +1153,18 @@ unsigned Kernel::ProtocolControl(Endpoint *end, unsigned code, unsigned in, unsi
         memcpy(&out[8], name.data(), name.size() * 2);
         status = Success;
     }
+    else if (code == 0x12006c)    // IP_INTERFACE_NAME_INFO: where to go on and how many, then those of the loopback and the card
+    {
+        NetHost::Interface card;
+        const bool up = Card(card);
+        const unsigned count = up ? 2 : 1;
+        if (room < 8 + count * 44)
+            return BufferTooSmall;
+        Add(out, {0, count, 1, 24, 1 | 1 << 8, 0, 0, 0, 0, 0, 0, 0, 0});    // number, type, dedicated and to itself, no GUID
+        if (up)    // dedicated and with broadcasts; the GUID is CardId
+            Add(out, {2, 6, 1 | 2 << 8, 0x4e454f58, 0x4e455000, 0x54, 0x01000000, 0, 0, 0, 0});
+        status = Success;
+    }
     else if (code == 0x120090)    // adapters of one direction: none
         Add(out, {0, 0}), status = Success;
     else if (code == 0x120028 && end)
@@ -1159,6 +1177,36 @@ unsigned Kernel::ProtocolControl(Endpoint *end, unsigned code, unsigned in, unsi
         Log(text + ", which is not there yet");
     }
     return status == ~0u ? unsigned(NotSupported) : status;
+}
+// What NDIS.SYS tells of a card: for a list of numbers (OID_* of ntddndis.h)
+// each number, the bytes of its value and the value.
+unsigned Kernel::CardControl(unsigned code, unsigned in, unsigned in_size, std::vector<unsigned char> &out)
+{
+    NetHost::Interface card;
+    if (!Card(card))
+        return 0xc000000e;    // STATUS_NO_SUCH_DEVICE
+    if (code != 0x17003e || in_size > 256)
+    {
+        Log(Format("the network card is asked %x, which is not there yet", code));
+        return NotSupported;
+    }
+    for (unsigned at = 0; at + 4 <= in_size; at += 4)
+    {
+        unsigned number;
+        if (!memory->Get(in + at, number))
+            return AccessViolation;
+        switch (number)
+        {
+        case 0x10107: Add(out, {number, 4, 1000000}); break;    // the speed in units of 100 bits: as IFEntry has it
+        case 0x80010104: case 0x80010114: Add(out, {number, 4, 0}); break;    // Ethernet, and the cable is in
+        case 0x20101: Add(out, {number, 8, card.out_unicast + card.out_other, 0}); break;
+        case 0x20102: Add(out, {number, 8, card.in_unicast + card.in_other, 0}); break;
+        case 0x20103: Add(out, {number, 8, card.out_errors, 0}); break;
+        case 0x20104: Add(out, {number, 8, card.in_errors, 0}); break;
+        default: Add(out, {number, 8, 0, 0});    // nobody counts
+        }
+    }
+    return Success;
 }
 // An ICMP_ECHO_REQUEST: address, patience in ms, where its data is and how
 // much, whether there are options, then TTL, service and flags.
@@ -1245,11 +1293,11 @@ bool Kernel::TryEcho(Echo &echo)
     return InterruptTime() >= echo.end && done(11010, 0, 0, {});    // IP_REQ_TIMED_OUT
 }
 // What the settings of a network card say, as the host has them now.
-void Kernel::DescribeNetwork()
+bool Kernel::DescribeNetwork()
 {
     NetHost::Interface card;
     if (!NetHost::Current() || !Card(card))
-        return;
+        return false;
     auto text_of = [](const std::string &text, bool list) {
         std::vector<unsigned char> bytes;
         for (const char letter : text + std::string(list ? 2 : 1, '\0'))
@@ -1276,5 +1324,6 @@ void Kernel::DescribeNetwork()
         ->SetValue(u"IpConfig", 7, text_of("Tcpip\\Parameters\\Interfaces\\" + id, true));
     key({u"Control", u"Network", u"{4D36E972-E325-11CE-BFC1-08002BE10318}", CardId, u"Connection"})->SetValue(u"Name", 1, text_of("Local Area Connection", false));
     key({u"Services", u"Tcpip", u"Linkage"})->SetValue(u"Bind", 7, text_of("\\Device\\" + id, true));
+    return true;
 }
 } // namespace Nt

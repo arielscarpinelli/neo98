@@ -335,6 +335,14 @@ Network:
   becomes another one there; programs inside Windows still see the one they
   asked for. Programs in Windows do reach what listens on 127.0.0.1 of the host.
 
+Devices:
+
+- `src/nt/nt_devices.cpp` describes what NeoXP gives to Windows: screen, sound,
+  network, disk, keyboard, mouse and processor. Device Manager and SETUPAPI.DLL
+  list them, and IPCONFIG.EXE shows the card. No chip and no bus is imitated. The list is made at each start and
+  is not written to the disk.
+- `tools/test_nt_devices.py` checks it through the original SETUPAPI.DLL.
+
 The socket test passes on FEX and on Unicorn, and so does the sound test. Windows
 plays its startup sound, 3D Pinball is heard, `ping google.com` is answered and
 Internet Explorer 6 shows http://example.com. All of it on macOS only.
@@ -348,5 +356,6 @@ Left out, and needed later:
   Internet Explorer 6 knows none of today's encryption, so most https pages will
   not open.
 - While a program waits for the network or plays, the kernel looks every 5 ms.
-- Device Manager is empty: there is no plug and play, and no device tree.
+- No device can be added, removed or disabled, and programs that look for a
+  card by its PCI number find none.
 - One thread of Windows runs at a time, on one processor of the host.

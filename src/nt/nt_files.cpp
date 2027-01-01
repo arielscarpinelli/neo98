@@ -164,7 +164,8 @@ unsigned Kernel::ReadWhole(const File &file, std::vector<unsigned char> &bytes)
 }
 static bool IsNetwork(std::u16string_view device)
 {
-    return device == u"\\DEVICE\\AFD" || device.starts_with(u"\\DEVICE\\AFD\\") || device == u"\\DEVICE\\TCP" || device == u"\\DEVICE\\UDP" || device == u"\\DEVICE\\IP";
+    return device == u"\\DEVICE\\AFD" || device.starts_with(u"\\DEVICE\\AFD\\") || device == u"\\DEVICE\\TCP" || device == u"\\DEVICE\\UDP" || device == u"\\DEVICE\\IP" ||
+           device == u"\\DEVICE\\{4E454F58-5000-4E45-5400-000000000001}";    // the card, CardId of nt_net.cpp
 }
 unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, unsigned block, unsigned disposition,
                           unsigned choices, unsigned wanted)

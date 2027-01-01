@@ -1288,7 +1288,8 @@ unsigned Kernel::NtDeviceIoControlFile(Thread &thread, const unsigned *a)
     const auto object = Referenced(thread, a[0]);
     if (!object)
         return InvalidHandle;
-    if (object->name == u"\\Device\\Afd" || object->name == u"\\Device\\Tcp" || object->name == u"\\Device\\Ip")
+    if (object->name == u"\\Device\\Afd" || object->name == u"\\Device\\Tcp" || object->name == u"\\Device\\Ip" ||
+        object->name == u"\\Device\\Card")
         return NetworkControl(thread, object, a);
     unsigned returned = 0;
     const auto input = std::dynamic_pointer_cast<InputDevice>(object);

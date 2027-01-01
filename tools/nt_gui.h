@@ -20,6 +20,7 @@ typedef struct { unsigned length; HANDLE root; UNICODE_STRING *name; unsigned at
 #define ADVAPI32 API
 #define WINMM API
 #define WS2_32 API
+#define SETUPAPI API
 #define STD __stdcall
 NTDLL int STD NtCreateEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *, unsigned, int);
 NTDLL int STD NtOpenEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *);
@@ -120,6 +121,18 @@ WS2_32 int STD WSAEventSelect(unsigned, HANDLE, int);
 WS2_32 int STD WSAEnumNetworkEvents(unsigned, HANDLE, void *);
 WS2_32 int STD WSARecv(unsigned, void *, unsigned, unsigned *, unsigned *, void *, void *);
 WS2_32 int STD WSAGetOverlappedResult(unsigned, void *, unsigned *, int, unsigned *);
+SETUPAPI HANDLE STD SetupDiGetClassDevsW(const void *, const WCHAR *, HANDLE, unsigned);
+SETUPAPI int STD SetupDiEnumDeviceInfo(HANDLE, unsigned, void *);
+SETUPAPI int STD SetupDiGetDeviceRegistryPropertyW(HANDLE, void *, unsigned, unsigned *, void *, unsigned, unsigned *);
+SETUPAPI int STD SetupDiGetDeviceInstanceIdW(HANDLE, void *, WCHAR *, unsigned, unsigned *);
+SETUPAPI int STD SetupDiDestroyDeviceInfoList(HANDLE);
+SETUPAPI unsigned STD CM_Get_DevNode_Status(unsigned *, unsigned *, unsigned, unsigned);
+SETUPAPI unsigned STD CM_Get_Parent(unsigned *, unsigned, unsigned);
+SETUPAPI unsigned STD CM_Get_Child(unsigned *, unsigned, unsigned);
+SETUPAPI unsigned STD CM_Get_Sibling(unsigned *, unsigned, unsigned);
+SETUPAPI unsigned STD CM_Get_Depth(unsigned *, unsigned, unsigned);
+SETUPAPI unsigned STD CM_Get_Device_IDW(unsigned, WCHAR *, unsigned, unsigned);
+SETUPAPI unsigned STD CM_Locate_DevNodeW(unsigned *, const WCHAR *, unsigned);
 NETAPI32 unsigned STD NetUserAdd(const WCHAR *, unsigned, const void *, unsigned *);
 NETAPI32 unsigned STD NetLocalGroupAddMembers(const WCHAR *, const WCHAR *, unsigned, const void *, unsigned);
 ADVAPI32 int STD LsaOpenPolicy(UNICODE_STRING *, OBJECT_ATTRIBUTES *, unsigned, HANDLE *);

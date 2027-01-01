@@ -519,6 +519,13 @@ class Kernel
     void Prepare(PipeRequest &request, Thread &thread, const unsigned *arguments, unsigned buffer, unsigned bytes);
     void CompleteRequest(PipeRequest &request, unsigned status, const std::vector<unsigned char> &bytes, unsigned count,
                          const std::shared_ptr<Completion> &completion, unsigned key);
+    // The devices (nt_devices.cpp)
+    struct DeviceNode
+    {
+        std::u16string id, parent;
+    };
+    std::vector<DeviceNode> devices;
+    void DescribeDevices(bool sound, bool network);
     // The network (nt_net.cpp)
     std::vector<std::weak_ptr<Endpoint>> endpoints;
     std::vector<std::shared_ptr<NetRequest>> polls;
@@ -539,7 +546,8 @@ class Kernel
     bool TryAccept(Endpoint &end, NetRequest &request);
     bool TryPoll(NetRequest &request);
     bool PollNetwork();
-    void DescribeNetwork();
+    unsigned CardControl(unsigned code, unsigned in, unsigned in_size, std::vector<unsigned char> &out);
+    bool DescribeNetwork();    // whether there is a card
     std::vector<std::shared_ptr<Echo>> echoes;
     unsigned SendEcho(Thread &thread, const unsigned *arguments);
     bool TryEcho(Echo &echo);
