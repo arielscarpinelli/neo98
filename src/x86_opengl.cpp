@@ -432,7 +432,7 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
             front.bits = const_cast<unsigned char *>(picture.bits);
             shown = gpu_backend->ShowAs(screen, &front, 1, [](void *context) { static_cast<Application *>(context)->OpenGLReadScreen(); }, this);
         }
-        if (shown) User::SetScanout(screen, screen_depth == 16 ? picture.width * 2 : picture.pitch);
+        if (shown) User::SetWindowScanout(screen, screen_depth == 16 ? picture.width * 2 : picture.pitch);
         if (shown && User::DeferScreenRead())
         {
             opengl->scanout = screen;
