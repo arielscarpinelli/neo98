@@ -435,18 +435,22 @@ class Vulkan final : public Gpu::Backend, private Batch
         if (!batch.pending)
             return !failed;
         RenderProfile::Scope profile(RenderProfile::GpuWait);
-        const VkResult wait_result = vkWaitForFences(device, 1, &batch.fence, VK_TRUE, 5000000000ull);
-        if (wait_result == VK_TIMEOUT)
+        // A GPU that hangs is reset by its driver within about ten seconds,
+        // and the wait then ends with a lost device. Where nobody resets it,
+        // the wait ends after half a minute; one that is only slow, such as a
+        // processor that draws, is waited for.
+        VkResult result = VK_TIMEOUT;
+        for (unsigned seconds = 5; seconds <= 30 && result == VK_TIMEOUT; seconds += 5)
         {
-            char msg[128];
-            snprintf(msg, sizeof msg, "fence wait timeout (5s) submitted=%llu draws=%llu", submitted, draw_count);
-            LogLine(msg);
-            fprintf(stderr, "NEO98 Vulkan: %s\n", msg);
-            fflush(stderr);
-            failed = true;
-            return false;
+            result = vkWaitForFences(device, 1, &batch.fence, VK_TRUE, 5000000000ull);
+            if (result != VK_TIMEOUT)
+                break;
+            fprintf(stderr, "NEO98 Vulkan: the GPU has not finished after %u s, submitted=%llu draws=%llu\n", seconds,
+                    (unsigned long long)submitted, (unsigned long long)draw_count);
         }
-        if (!Good(wait_result, "fence wait"))
+        if (result == VK_TIMEOUT)
+            result = VK_ERROR_DEVICE_LOST;
+        if (!Good(result, "fence wait"))
             return false;
         batch.pending = false;
         return true;
