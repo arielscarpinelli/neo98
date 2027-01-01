@@ -89,3 +89,49 @@ instructions; Unicorn carries them out.
 Not measured: what it costs that FEX translates WIN32K.SYS again for each
 process. A pointer kept in memory and read later is beyond what the census
 sees, so a field read that way would show itself in phase 2.
+
+## Phase 1
+
+`src/nt` is the kernel. It maps the original NTDLL.DLL and a program, makes
+the process environment block, the thread blocks and the shared user data, and
+starts the first thread where Windows starts it, at NTDLL's APC dispatcher.
+From there on NTDLL does the work: heap, loader, critical sections, and the
+search for an exception handler.
+
+```sh
+python3 tools/nt_disk.py --iso XP.iso
+build/analysis-venv/bin/python tools/test_nt_probe.py            # --trace lists every service call
+NEO98_CPU=unicorn build/analysis-venv/bin/python tools/test_nt_probe.py
+```
+
+The first command copies NTDLL and the code pages from the user's disc to
+`build/xp-files/c`, the drive C: of the test. The second builds
+`tools/nt_probe.c`, a program that imports from NTDLL alone, and runs it.
+
+How it works:
+
+- The numbers of the services are read from the stubs of the NTDLL that runs,
+  and the kernel binds its functions to them by name. A service that is not
+  there is logged by name and answers `STATUS_NOT_IMPLEMENTED`.
+- Shared user data names `KiIntSystemCall` (INT 2Eh) as the way into the
+  kernel, because FEX refuses SYSENTER.
+- No guest thread waits on the host's stack. A run of the processor ends at
+  a service call, a fault or the end of the time slice, and a thread that
+  waits is a set of registers and a state.
+
+### Result: the original NTDLL runs
+
+All 40 checks of the program pass on FEX and on Unicorn: exceptions and
+unwinding, heaps, page rights, a growing stack, threads, events, semaphores,
+mutants, APCs, files, sections and the registry. A run is some 60000 service
+calls in less than half a second on FEX.
+
+Left out, and needed later:
+
+- The kernel holds one process. Ports, child processes and the directories of
+  the object manager come with phase 2.
+- The registry lives in memory only and has no hive files.
+- A view of a file is a copy: what is written into it does not reach the file.
+- There is no security: every access is granted. The context of an exception
+  carries the general registers, not those of the FPU and SSE.
+- Waits on keyed events, and the priorities of threads.

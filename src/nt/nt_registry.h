@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The registry in memory. Hive files are not read or written yet; the kernel
+// makes the few keys NTDLL looks for, and programs add theirs.
+#pragma once
+#include <memory>
+#include <string>
+#include <vector>
+namespace Nt
+{
+struct KeyValue
+{
+    std::u16string name;
+    unsigned type = 0;
+    std::vector<unsigned char> data;
+};
+struct KeyNode
+{
+    std::u16string name;
+    unsigned long long written = 0;
+    bool deleted = false, is_volatile = false;
+    KeyNode *parent = nullptr;
+    // In the order of their names, without regard to case, as Windows
+    // enumerates them.
+    std::vector<std::shared_ptr<KeyNode>> keys;
+    std::vector<KeyValue> values;
+    std::shared_ptr<KeyNode> Key(std::u16string_view name) const;
+    std::shared_ptr<KeyNode> AddKey(const std::u16string &name);
+    KeyValue *Value(std::u16string_view name);
+    void SetValue(const std::u16string &name, unsigned type, std::vector<unsigned char> data);
+    std::u16string Path() const;
+};
+int CompareNames(std::u16string_view a, std::u16string_view b);
+} // namespace Nt

@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "nt_registry.h"
+#include "nt_kernel.h"
+#include <algorithm>
+#include <cstring>
+namespace Nt
+{
+static constexpr unsigned NoMoreEntries = 0x8000001a, KeyDeleted = 0xc000017c, CannotDelete = 0xc0000121;
+// Capital letters of Latin-1; the table of L_INTL.NLS takes this over when
+// the kernel has strings of other scripts to compare.
+static char16_t Upper(char16_t c)
+{
+    return (c >= u'a' && c <= u'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7) ? char16_t(c - 32) : c == 0xff ? char16_t(0x178) : c;
+}
+int CompareNames(std::u16string_view a, std::u16string_view b)
+{
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+        if (Upper(a[i]) != Upper(b[i]))
+            return Upper(a[i]) < Upper(b[i]) ? -1 : 1;
+    return a.size() < b.size() ? -1 : a.size() > b.size();
+}
+std::shared_ptr<KeyNode> KeyNode::Key(std::u16string_view wanted) const
+{
+    for (const auto &key : keys)
+        if (!CompareNames(key->name, wanted))
+            return key;
+    return nullptr;
+}
+std::shared_ptr<KeyNode> KeyNode::AddKey(const std::u16string &wanted)
+{
+    if (auto found = Key(wanted))
+        return found;
+    auto key = std::make_shared<KeyNode>();
+    key->name = wanted;
+    key->parent = this;
+    key->written = written = SystemTime();
+    const auto place = std::find_if(keys.begin(), keys.end(), [&](const auto &one) { return CompareNames(one->name, wanted) > 0; });
+    keys.insert(place, key);
+    return key;
+}
+KeyValue *KeyNode::Value(std::u16string_view wanted)
+{
+    for (auto &value : values)
+        if (!CompareNames(value.name, wanted))
+            return &value;
+    return nullptr;
+}
+void KeyNode::SetValue(const std::u16string &wanted, unsigned type, std::vector<unsigned char> data)
+{
+    KeyValue *value = Value(wanted);
+    if (!value)
+    {
+        values.push_back({wanted, 0, {}});
+        value = &values.back();
+    }
+    value->type = type;
+    value->data = std::move(data);
+    written = SystemTime();
+}
+std::u16string KeyNode::Path() const { return parent ? parent->Path() + u"\\" + name : name; }
+
+struct Key : Object
+{
+    Key() : Object(Kind::Key) {}
+    std::shared_ptr<KeyNode> node;
+};
+void Kernel::StartRegistry()
+{
+    registry = std::make_shared<KeyNode>();
+    registry->name = u"\\REGISTRY";
+    auto make = [&](std::initializer_list<const char16_t *> path) {
+        auto at = registry;
+        for (const char16_t *part : path)
+            at = at->AddKey(part);
+        return at;
+    };
+    make({u"USER", u".DEFAULT"});
+    make({u"MACHINE", u"HARDWARE"})->is_volatile = true;
+    make({u"MACHINE", u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion"});
+    const auto session = make({u"MACHINE", u"SYSTEM", u"CurrentControlSet", u"Control", u"Session Manager"});
+    const unsigned timeout = 2592000;    // the default of Windows XP, in seconds
+    std::vector<unsigned char> data(4);
+    memcpy(data.data(), &timeout, 4);
+    session->SetValue(u"CriticalSectionTimeout", 4, data);
+}
+unsigned Kernel::FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNode> &node, bool &made, bool is_volatile)
+{
+    unsigned fields[4];
+    std::u16string path;
+    made = false;
+    if (!memory->Get(attributes, fields) || (fields[2] && !ReadString(fields[2], path)))
+        return AccessViolation;
+    if (fields[0] != 24)
+        return InvalidParameter;
+    std::u16string_view rest = path;
+    if (fields[1])
+    {
+        unsigned status;
+        const auto root = Get<Key>(fields[1], Kind::Key, status);
+        if (!root)
+            return status;
+        if (root->node->deleted)
+            return KeyDeleted;
+        if (rest.starts_with(u'\\'))
+            return ObjectNameInvalid;
+        node = root->node;
+    }
+    else
+    {
+        if (!rest.starts_with(u'\\'))
+            return 0xc000003b;    // STATUS_OBJECT_PATH_SYNTAX_BAD
+        if (rest.size() < 9 || CompareNames(rest.substr(0, 9), u"\\REGISTRY") || (rest.size() > 9 && rest[9] != u'\\'))
+            return ObjectNameNotFound;
+        rest.remove_prefix(std::min<size_t>(10, rest.size()));
+        node = registry;
+    }
+    while (!rest.empty())
+    {
+        const size_t end = std::min(rest.find(u'\\'), rest.size());
+        const std::u16string_view part = rest.substr(0, end);
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+        if (part.empty())
+            continue;
+        if (part.size() > 255)
+            return InvalidParameter;
+        auto next = node->Key(part);
+        if (!next)
+        {
+            // Only the last part is made, and nothing beside MACHINE and USER.
+            if (!create || !rest.empty() || node == registry)
+                return ObjectNameNotFound;
+            if (node->is_volatile && !is_volatile)
+                return 0xc0000181;    // STATUS_CHILD_MUST_BE_VOLATILE
+            next = node->AddKey(std::u16string(part));
+            next->is_volatile = is_volatile;
+            made = true;
+        }
+        node = next;
+    }
+    return Success;
+}
+unsigned Kernel::NtCreateKey(Thread &, const unsigned *a)
+{
+    // (out, access, attributes, title, class, options, disposition)
+    auto key = std::make_shared<Key>();
+    bool made;
+    if (const unsigned status = FindKey(a[2], true, key->node, made, a[5] & 1))
+        return status;
+    if (a[6] && !memory->Put(a[6], made ? 1u : 2u))
+        return AccessViolation;
+    return memory->Put(a[0], NewHandle(key, a[1])) ? Success : AccessViolation;
+}
+unsigned Kernel::NtOpenKey(Thread &, const unsigned *a)
+{
+    auto key = std::make_shared<Key>();
+    bool made;
+    if (const unsigned status = FindKey(a[2], false, key->node, made, false))
+        return status;
+    return memory->Put(a[0], NewHandle(key, a[1])) ? Success : AccessViolation;
+}
+std::shared_ptr<KeyNode> Kernel::KeyOf(unsigned handle, unsigned &status)
+{
+    const auto key = Get<Key>(handle, Kind::Key, status);
+    if (key && key->node->deleted)
+        status = KeyDeleted;
+    return status ? nullptr : key->node;
+}
+unsigned Kernel::NtDeleteKey(Thread &, const unsigned *a)
+{
+    unsigned status;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    if (!node->keys.empty() || !node->parent || node->parent == registry.get())
+        return CannotDelete;
+    node->deleted = true;
+    KeyNode *parent = node->parent;
+    parent->written = SystemTime();
+    std::erase(parent->keys, node);
+    return Success;
+}
+// The head of an information block and a name or data behind it. What fits is
+// written; the caller learns how much there is.
+unsigned Kernel::Answer(unsigned buffer, unsigned bytes, unsigned returned, const std::vector<unsigned char> &block, unsigned head)
+{
+    if (returned && !memory->Put(returned, unsigned(block.size())))
+        return AccessViolation;
+    if (bytes < head)
+        return BufferTooSmall;
+    if (!memory->Write(buffer, block.data(), unsigned(std::min<size_t>(bytes, block.size()))))
+        return AccessViolation;
+    return bytes < block.size() ? BufferOverflow : Success;
+}
+static void Add(std::vector<unsigned char> &block, const void *data, size_t size)
+{
+    const auto *bytes = static_cast<const unsigned char *>(data);
+    block.insert(block.end(), bytes, bytes + size);
+}
+static void Add(std::vector<unsigned char> &block, std::initializer_list<unsigned> words)
+{
+    for (const unsigned word : words)
+        Add(block, &word, 4);
+}
+static bool KeyBlock(const KeyNode &node, unsigned type, std::vector<unsigned char> &block, unsigned &head)
+{
+    const unsigned name = unsigned(node.name.size() * 2);
+    unsigned key_name = 0, value_name = 0, value_data = 0;
+    for (const auto &key : node.keys)
+        key_name = std::max(key_name, unsigned(key->name.size() * 2));
+    for (const auto &value : node.values)
+    {
+        value_name = std::max(value_name, unsigned(value.name.size() * 2));
+        value_data = std::max(value_data, unsigned(value.data.size()));
+    }
+    Add(block, &node.written, 8);
+    const unsigned keys = unsigned(node.keys.size()), values = unsigned(node.values.size());
+    switch (type)
+    {
+    case 0: Add(block, {0, name}); break;                      // KeyBasicInformation
+    case 1: Add(block, {0, 0xffffffff, 0, name}); break;       // KeyNodeInformation, without a class
+    case 2: Add(block, {0, 0xffffffff, 0, keys, key_name, 0, values, value_name, value_data}); head = 44; return true;
+    default: return false;
+    }
+    head = unsigned(block.size());
+    Add(block, node.name.data(), name);
+    return true;
+}
+static bool ValueBlock(const KeyValue &value, unsigned type, std::vector<unsigned char> &block, unsigned &head)
+{
+    const unsigned name = unsigned(value.name.size() * 2), size = unsigned(value.data.size());
+    switch (type)
+    {
+    case 0:    // KeyValueBasicInformation
+        Add(block, {0, value.type, name});
+        head = 12;
+        Add(block, value.name.data(), name);
+        return true;
+    case 1:    // KeyValueFullInformation
+    {
+        const unsigned offset = (20 + name + 3) & ~3u;
+        Add(block, {0, value.type, offset, size, name});
+        head = 20;
+        Add(block, value.name.data(), name);
+        block.resize(offset);
+        Add(block, value.data.data(), size);
+        return true;
+    }
+    case 2:    // KeyValuePartialInformation
+        Add(block, {0, value.type, size});
+        head = 12;
+        Add(block, value.data.data(), size);
+        return true;
+    }
+    return false;
+}
+unsigned Kernel::NtQueryKey(Thread &, const unsigned *a)
+{
+    // (key, class, buffer, bytes, returned)
+    unsigned status, head = 0;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    std::vector<unsigned char> block;
+    if (a[1] == 3)    // KeyNameInformation
+    {
+        const auto path = node->Path();
+        Add(block, {unsigned(path.size() * 2)});
+        Add(block, path.data(), path.size() * 2);
+        return Answer(a[2], a[3], a[4], block, 4);
+    }
+    return KeyBlock(*node, a[1], block, head) ? Answer(a[2], a[3], a[4], block, head) : InvalidParameter;
+}
+unsigned Kernel::NtEnumerateKey(Thread &, const unsigned *a)
+{
+    // (key, index, class, buffer, bytes, returned)
+    unsigned status, head = 0;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    if (a[1] >= node->keys.size())
+        return NoMoreEntries;
+    std::vector<unsigned char> block;
+    return KeyBlock(*node->keys[a[1]], a[2], block, head) ? Answer(a[3], a[4], a[5], block, head) : InvalidParameter;
+}
+unsigned Kernel::NtEnumerateValueKey(Thread &, const unsigned *a)
+{
+    unsigned status, head = 0;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    if (a[1] >= node->values.size())
+        return NoMoreEntries;
+    std::vector<unsigned char> block;
+    return ValueBlock(node->values[a[1]], a[2], block, head) ? Answer(a[3], a[4], a[5], block, head) : InvalidParameter;
+}
+unsigned Kernel::NtQueryValueKey(Thread &, const unsigned *a)
+{
+    // (key, name, class, buffer, bytes, returned)
+    unsigned status, head = 0;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    std::u16string name;
+    if (!ReadString(a[1], name))
+        return AccessViolation;
+    const KeyValue *value = node->Value(name);
+    if (!value)
+        return ObjectNameNotFound;
+    std::vector<unsigned char> block;
+    return ValueBlock(*value, a[2], block, head) ? Answer(a[3], a[4], a[5], block, head) : InvalidParameter;
+}
+unsigned Kernel::NtSetValueKey(Thread &, const unsigned *a)
+{
+    // (key, name, title, type, data, bytes)
+    unsigned status;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    std::u16string name;
+    if (!ReadString(a[1], name))
+        return AccessViolation;
+    if (a[5] > 0x1000000)
+        return InvalidParameter;
+    std::vector<unsigned char> data(a[5]);
+    if (!memory->Read(a[4], data.data(), a[5]))
+        return AccessViolation;
+    node->SetValue(name, a[3], std::move(data));
+    return Success;
+}
+unsigned Kernel::NtDeleteValueKey(Thread &, const unsigned *a)
+{
+    unsigned status;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    std::u16string name;
+    if (!ReadString(a[1], name))
+        return AccessViolation;
+    const KeyValue *value = node->Value(name);
+    if (!value)
+        return ObjectNameNotFound;
+    node->values.erase(node->values.begin() + (value - node->values.data()));
+    node->written = SystemTime();
+    return Success;
+}
+unsigned Kernel::NtFlushKey(Thread &, const unsigned *a)
+{
+    unsigned status;
+    KeyOf(a[0], status);
+    return status;
+}
+} // namespace Nt

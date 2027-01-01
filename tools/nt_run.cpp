@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Runs one native Windows program on NeoXP's kernel (src/nt):
+//     nt-run [--trace] [--limit calls] FOLDER-OF-C C:\PROGRAM.EXE [command line]
+// The text of NtDisplayString goes to the standard output, notes and the
+// trace to the standard error. The exit status is the program's, 125 when it
+// did not come to its end.
+#include "../src/nt/nt_kernel.h"
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+int main(int count, char **arguments)
+{
+    Nt::Kernel::Options options;
+    int at = 1;
+    for (; at < count && !strncmp(arguments[at], "--", 2); ++at)
+        if (!strcmp(arguments[at], "--trace"))
+            options.trace = true;
+        else if (!strcmp(arguments[at], "--limit") && at + 1 < count)
+            options.limit = strtoull(arguments[++at], nullptr, 0);
+    if (count - at < 2)
+    {
+        fprintf(stderr, "nt-run [--trace] [--limit calls] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
+        return 125;
+    }
+    options.drive_c = arguments[at];
+    options.image = options.command_line = arguments[at + 1];
+    if (count - at > 2)
+        options.command_line = arguments[at + 2];
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    options.print = [](const std::string &text) { fputs(text.c_str(), stdout); };
+    options.log = [](const std::string &text) { fprintf(stderr, "| %s\n", text.c_str()); };
+    const auto start = std::chrono::steady_clock::now();
+    Nt::Kernel kernel(options);
+    const bool good = kernel.Run();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    for (const auto &[name, times] : kernel.Missing())
+        fprintf(stderr, "| missing: %s, asked %llu times\n", name.c_str(), times);
+    fprintf(stderr, "| %llu service calls in %.3f s, ", kernel.Calls(), seconds);
+    if (!good)
+    {
+        fprintf(stderr, "stopped: %s\n", kernel.Failure().c_str());
+        return 125;
+    }
+    fprintf(stderr, "ended with status %08x\n", kernel.ExitStatus());
+    return int(kernel.ExitStatus() & 0xff);
+}
