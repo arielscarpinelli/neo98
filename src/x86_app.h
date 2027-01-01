@@ -2017,6 +2017,7 @@ private:
     HalSurface *HalShadowByHandle(unsigned handle);
     void HalEvictHandle(unsigned handle, unsigned keep);
     void HalEvictHandles(const HalKeep *list, unsigned count);
+    bool HalRuntime8(unsigned local);
     bool HalTransientSurface(unsigned lcl);
     bool HalSurfaceView(unsigned lcl, Gpu::Surface &view);
     unsigned HalFlip(unsigned data);

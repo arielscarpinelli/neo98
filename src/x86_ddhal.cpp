@@ -288,6 +288,7 @@ struct Application::HalContext
     // The DirectX 9 driver model: the declaration (or an FVF code) and the
     // vertex shader function set with SETVERTEXSHADERDECL and...FUNC.
     bool model9 = false;
+    bool runtime8 = false;   // a device of DirectX 8 or 9: HalRuntime8
     unsigned declaration9 = 0, function9 = 0;
     struct Stream
     {
@@ -318,7 +319,8 @@ struct Application::DirectDrawHal
     unsigned far_modes = 0, far_heaps = 0, fourcc_list = 0, far_fourcc = 0, texture_formats = 0;
     unsigned mode_count = 0, objects = 0, driver_info_gate = 0;
     unsigned parse_unknown = 0;
-    // The version of the DirectX 8 or 9 runtime that asked (DD_DXVERSION).
+    // The version of the DirectX 9 runtime that asked (DD_DXVERSION). The one
+    // of DirectX 8 does not tell its own: HalRuntime8.
     unsigned dx_version = 0;
     // Scratch for command and vertex copies out of guest memory.
     unsigned char *commands = nullptr, *vertices = nullptr;
@@ -1993,12 +1995,32 @@ Application::HalSurface *Application::HalShadowByHandle(unsigned handle)
     return nullptr;
 }
 
+// Whether a DirectDraw object belongs to the DirectX 8 or 9 runtime. DirectX 9
+// names its version before anything else; the D3D8.DLL of DirectX 8 asks for
+// the capabilities and the formats and never says who it is. DDRAW marks the
+// object in its record (measured with DirectX 8.1: the flags 0022252Fh for
+// Direct3D 8, 0002152Fh for Direct3D 7), which also keeps the two apart in a
+// program that uses both. Without this the driver took the records of every
+// texture and buffer of DirectX 8 for lasting ones and read freed memory:
+// nothing was drawn, and Max Payne ended.
+bool Application::HalRuntime8(unsigned local)
+{
+    namespace L = H::DirectDrawLocal;
+    if (ddhal && ddhal->dx_version >= 0x800) return true;
+    return local && virtual_memory.Access(local + L::Flags, 4, false) && (Read32(local + L::Flags) & L::Direct3D8);
+}
+
 // Whether a surface of the DirectX 8 and 9 runtime lives only for the call
 // that names it: every one but the flipping chain, whose records DDRAW keeps
 // and whose video memory moves with each flip.
 bool Application::HalTransientSurface(unsigned lcl)
 {
-    if (!ddhal || !ddhal->dx_version || !lcl) return false;
+    if (!ddhal || !lcl) return false;
+    if (!ddhal->dx_version)
+    {
+        const unsigned more = Read32(lcl + H::SurfaceLocal::More);
+        if (!more || !HalRuntime8(Read32(more + H::SurfaceMore::DirectDraw))) return false;
+    }
     const unsigned caps = Read32(lcl + H::SurfaceLocal::Caps);
     constexpr unsigned chain = H::DDSCAPS_PRIMARYSURFACE | H::DDSCAPS_FLIP | H::DDSCAPS_FRONTBUFFER | H::DDSCAPS_BACKBUFFER;
     return !(caps & chain);
@@ -3200,6 +3222,14 @@ unsigned Application::HalContextCreate(unsigned data)
     c.target = target;
     c.z = surface_local(c.z);
     c.pid = Read32(data + H::Data::ContextPid);
+    c.runtime8 = HalRuntime8(c.local);
+    // Nothing of the device that had this place before.
+    c.vertex_shader = 0;
+    c.model9 = false;
+    c.declaration9 = c.function9 = 0;
+    for (auto &stream : c.streams) stream = {};
+    c.index_handle = 0;
+    c.index_stride = 2;
     c.queries.Clear();
     c.signalled.Clear();
     Direct3DState::Default(c.state);
@@ -3473,7 +3503,7 @@ void Application::HalSetRenderState(HalContext &c, unsigned state, unsigned valu
     // The filters and addresses too, which DirectX 8 no longer has: without
     // them every program of DirectX 5 drew its textures unfiltered (the
     // "Bilinear Filter" of Tomb Raider III).
-    if (ddhal->dx_version >= 0x800) return;
+    if (c.runtime8 || ddhal->dx_version >= 0x800) return;
     switch (state)
     {
     case H::RS::TextureAddress: HalSetStageState(c, 0, H::TSS::Address, value); break;
@@ -3499,7 +3529,7 @@ void Application::HalSetStageState(HalContext &c, unsigned stage, unsigned state
     if (stage >= Gpu::State::Stages || state >= Gpu::State::StageStates) return;
     // The backend uses the D3D7 enums. D3D8/9 pass D3DTEXTUREFILTERTYPE
     // through DP2: mip NONE/POINT/LINEAR are 0/1/2, mag ANISOTROPIC is 3.
-    if (ddhal->dx_version >= 0x800)
+    if (c.runtime8 || ddhal->dx_version >= 0x800)
     {
         if (state == H::TSS::MipFilter && value <= 2) ++value;
         if (state == H::TSS::MagFilter && value == 3) value = 5;

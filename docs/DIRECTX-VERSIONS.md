@@ -9,6 +9,7 @@ of the drive:
 | Windows | DirectX | `DDRAW.DLL`, `DSOUND.DLL` |
 | --- | --- | --- |
 | Windows 98 SE as setup installs it | 6.1 | 4.06.03.0518 |
+| Windows 98 SE with DirectX 8.1 | 8.1 | 4.08.01.0881 |
 | Windows 98 SE with DirectX 9.0c | 9.0c | 4.09.00.0904 |
 | Windows 95 OSR2 | 3 | 4.03.00.1096 |
 
@@ -69,6 +70,21 @@ abilities and use 3DNow! on everything that says `AuthenticAMD`. An AMD
 processor without 3DNow!, which is every one since 2011, therefore answers
 `CPUID` with the other maker's name, where the processor lets the host answer
 at all (`NativeCpu::CpuidInstruction` in `tools/host_native_cpu.cpp`).
+
+## Direct3D 8 and the records DDRAW frees
+
+DDRAW builds the record of every texture and buffer of Direct3D 8 and 9 for
+one call of the driver (`CreateSurfaceEx`) and frees it right after, except
+those of the flipping chain. The driver keeps copies of them and has to know
+whose surface it is given. The runtime of DirectX 9 tells its version
+(`D3DGDI2_TYPE_DXVERSION`); the `D3D8.DLL` of DirectX 8.0 and 8.1 asks for
+the capabilities and the formats only. What marks its objects is a flag DDRAW
+sets in the record of the DirectDraw object (200000h in `dwLocalFlags`):
+measured with DirectX 8.1, 0022252Fh for Direct3D 8 and 0002152Fh for
+Direct3D 7 (`Application::HalRuntime8`). It also tells the two apart in a
+program that uses both. Test: `tools/test_d3d8_runtime_host.py`, with the
+DirectX 8.1 of `tools/dx8_tree.py` and the DirectX 9.0c of
+`tools/dx9_tree.py`.
 
 ## A card without bump mapping
 

@@ -492,6 +492,12 @@ constexpr U DP2ReqCommandBufSize = 0x28, DP2RenderStates = 0x2c, DP2Result = 0x3
 constexpr U DP2UserMemVertices = 0x1;   // D3DHALDP2_USERMEMVERTICES
 } // namespace Data
 
+// DDRAWI_DIRECTDRAW_LCL, the DirectDraw object of one process.
+namespace DirectDrawLocal
+{
+constexpr U Flags = 0x0c;          // dwLocalFlags
+constexpr U Direct3D8 = 0x200000;  // the object of a Direct3DCreate8 or 9
+} // namespace DirectDrawLocal
 // DDRAWI_DDRAWSURFACE_LCL, _GBL and _MORE, the surface records of DDRAW.
 namespace SurfaceLocal
 {
@@ -515,7 +521,7 @@ namespace SurfaceMore
 {
 // CapsEx is dwCaps2 of the DDSCAPSEX; dwCaps4 holds the depth of a volume
 // in its low word.
-constexpr U Size = 0x00, MipMapCount = 0x18, CapsEx = 0x34, Caps3 = 0x38, Caps4 = 0x3c, Handle = 0x64;
+constexpr U Size = 0x00, DirectDraw = 0x08, MipMapCount = 0x18, CapsEx = 0x34, Caps3 = 0x38, Caps4 = 0x3c, Handle = 0x64;
 constexpr U LightweightMipMap = 0x400; // DDSCAPS3_LIGHTWEIGHTMIPMAP: implicit full mip chain
 } // namespace SurfaceMore
 // The bytes of the three records a driver reads: the LCL up to its colour
