@@ -24,7 +24,8 @@ namespace Nt
 {
 struct Thread;
 struct Process;
-enum class Kind { Event, Mutant, Semaphore, Thread, Process, Section, File, KeyedEvent, Key, Directory, Link, Port, Other };
+enum class Kind { Event, Mutant, Semaphore, Thread, Process, Section, File, KeyedEvent, Key, Directory, Link, Port, Pipe, Completion, Timer, Other };
+struct Token;
 struct Object
 {
     explicit Object(Kind kind) : kind(kind) {}
@@ -81,11 +82,15 @@ struct File : Object
     ~File() override;
     int descriptor = -1;
     bool directory = false, remove = false;
+    bool watched = false;    // somebody waits for it to tell of a change
     std::string path;
     long long position = 0;
     // Of a folder being listed: names still to come, and whether it began.
     std::deque<std::string> names;
     bool listed = false;
+    std::shared_ptr<struct Completion> completion;    // told of each read and write
+    unsigned completion_key = 0;
+    bool Signaled(const Thread &) const override { return !watched; }
 };
 struct Link : Object
 {
@@ -101,6 +106,12 @@ struct Letter    // a message on its way, and what the server calls its sender
 struct Port : Object
 {
     Port() : Object(Kind::Port) {}
+    ~Port() override
+    {
+        if (closed)
+            closed(*this);
+    }
+    std::function<void(Port &)> closed;    // of a client's end: tells the server
     std::deque<Letter> queue;
     std::shared_ptr<Port> server, own;    // the port with the name; what the client keeps alive
     std::weak_ptr<Port> peer;
@@ -111,6 +122,62 @@ struct Port : Object
 struct Apc
 {
     unsigned routine, context, first, second;
+};
+struct Completion : Object    // packets of key, context, status and bytes
+{
+    Completion() : Object(Kind::Completion) {}
+    std::deque<std::array<unsigned, 4>> packets;
+    bool Signaled(const Thread &) const override { return !packets.empty(); }
+    void Take(Thread &) override;
+};
+struct UserTimer : Object    // one that user mode made
+{
+    UserTimer() : Object(Kind::Timer) {}
+    bool manual = false, set = false;
+    unsigned long long due = 0;    // 0: not running
+    unsigned period = 0, thread = 0;
+    Apc apc = {};
+    bool Signaled(const Thread &) const override { return set; }
+    void Take(Thread &) override { set = manual; }
+};
+// A pipe is a name with instances, each the server's end of a connection.
+class Kernel;
+struct PipeEnd;
+struct PipeRequest : Object    // what an end was asked and has not done yet
+{
+    PipeRequest() : Object(Kind::Other) {}
+    unsigned thread = 0, buffer = 0, bytes = 0, status = Pending;
+    Process *process = nullptr;
+    std::shared_ptr<Event> event;
+    Apc apc = {};    // its first word is the status block
+    bool done = false;
+    bool Signaled(const Thread &) const override { return done; }
+};
+struct PipeName : Object
+{
+    PipeName() : Object(Kind::Other) {}
+    std::vector<PipeEnd *> ends;
+    bool messages = false;
+    unsigned most = 0, share = 0;
+    std::array<unsigned, 2> quotas = {};
+    bool Signaled(const Thread &) const override;    // one of them listens
+};
+struct PipeEnd : Object
+{
+    explicit PipeEnd(Kernel &kernel) : Object(Kind::Pipe), kernel(kernel) {}
+    ~PipeEnd() override;
+    Kernel &kernel;
+    enum class State { Disconnected = 1, Listening, Connected } state = State::Disconnected;
+    std::shared_ptr<PipeName> pipe;    // none: the device itself
+    PipeEnd *peer = nullptr;
+    bool server = false, by_message = false, no_wait = false, synchronous = false, idle = true;
+    std::deque<std::vector<unsigned char>> inbox;
+    std::deque<std::shared_ptr<PipeRequest>> reads;
+    std::shared_ptr<PipeRequest> listen;
+    std::shared_ptr<Completion> completion;
+    std::shared_ptr<Token> token;
+    unsigned completion_key = 0, opened_by = 0;    // opened_by: the process, of a client
+    bool Signaled(const Thread &) const override { return idle; }
 };
 // A function the kernel called in guest code, on the kernel stack of the
 // thread: where the stack stood before, and what to do with the answer.
@@ -138,6 +205,7 @@ struct Thread : Object
     bool has_result = false, has_apc = false;
     unsigned result = 0, success = 0;    // success: what stands for status 0
     Process *process = nullptr;
+    std::shared_ptr<Token> token;         // while it acts for somebody else
     std::vector<Process *> attached;    // kernel code of this thread works in their memory
     Process *Space() const { return attached.empty() ? process : attached.back(); }
     // For original kernel code: a stack of its own and the calls under way.
@@ -147,6 +215,7 @@ struct Thread : Object
     unsigned kernel_stack = 0, kernel_top = 0, exceptions = 0xffffffff;
     std::vector<Return> returns;
     Letter letter;                        // taken from a port
+    std::array<unsigned, 4> packet = {};  // taken from a completion port
     ObjectRef answer_to;                  // what it asked and has no answer to yet
     std::function<unsigned(unsigned)> resume;    // the rest of a service that waited
     std::vector<std::shared_ptr<Port>> end_ports;    // told when it ends
@@ -169,6 +238,31 @@ struct KernelObject : Object    // made by a driver, or known only by its body
     const unsigned type;
     bool Signaled(const Thread &) const override { return false; }
 };
+struct Job : KernelObject    // processes that are counted together
+{
+    using KernelObject::KernelObject;
+    std::vector<unsigned> active;
+    unsigned total = 0, completion_key = 0;
+    std::shared_ptr<Completion> completion;    // told of each that comes and goes
+};
+struct Token : KernelObject
+{
+    using KernelObject::KernelObject;
+    struct Group
+    {
+        std::vector<unsigned char> sid;
+        unsigned attributes = 0;
+    };
+    void CopyFrom(const Token &other);
+    unsigned long long id = 0, modified = 0, session_id = 0, expires = 0x7fffffffffffffffull;
+    Group user;
+    std::vector<Group> groups;
+    std::map<unsigned, unsigned> privileges;    // by number, with their attributes
+    std::vector<unsigned char> owner, group, dacl;
+    std::array<unsigned char, 16> source = {};
+    bool primary = true;
+    unsigned level = 0, session = 0;
+};
 // A keyboard or a mouse: what it has sent, and who waits for it.
 struct InputDevice : KernelObject
 {
@@ -190,10 +284,12 @@ struct Process : Object
     Process() : Object(Kind::Process) {}
     ~Process() override;
     std::unique_ptr<AddressSpace> memory;
+    std::shared_ptr<Token> token;
     X86::Cpu *cpu = nullptr;
     SystemSpace *system = nullptr;
     std::unordered_map<unsigned, Handle> handles;
     std::shared_ptr<Image> program;
+    std::shared_ptr<Job> job;
     std::string image, command_line;
     unsigned id = 0, parent = 0, program_base = 0, peb = 0, next_handle = 4, execute_flags = 2, cookie = 0, exit_status = Pending;
     bool counted = false, done = false, ending = false;
@@ -216,6 +312,8 @@ class Kernel
         bool system = false;                 // start the system half, for SMSS
         bool win32k = false;                 // and WIN32K.SYS before the program
         std::string userinit;                // what the registry names as the first program of a user
+        std::string setup;                   // WINLOGON runs this in the place of Setup, as at the first start
+        bool keep = false;                   // write the registry back at the end
         unsigned blocks = 0;                 // log 6000 blocks of code from this address on; 1: those before each exception
         unsigned long long limit = 0;        // most service calls before the run is given up
         std::function<void(const std::string &)> print;
@@ -247,8 +345,9 @@ class Kernel
     std::shared_ptr<Process> NewProcess();
     bool StartProgram(const std::shared_ptr<Process> &process);
     bool LoadProgram(Process &process);
-    Process *Target(Thread &thread, unsigned handle, unsigned &status);
+    Process *Target(Thread &thread, unsigned handle, unsigned &status, bool with_memory = false);
     unsigned NewPeb(const Image &program);
+    void Reap();                     // the processors and the memory of ended processes
     void Enter(Process *process);    // whose processor and memory the kernel works with
     void EndProcess(Process &process, unsigned status);
     void RefreshSharedData();
@@ -285,7 +384,7 @@ class Kernel
     ObjectRef Named(const std::u16string &name, bool follow);
     void SetName(const ObjectRef &object, const std::u16string &name);
     void MakeNames();
-    static std::u16string KindName(const Object &object);
+    std::u16string KindName(const Object &object);
     std::shared_ptr<Thread> ThreadById(unsigned id);
     bool ReadMessage(unsigned address, std::vector<unsigned char> &bytes);
     unsigned Connect(Thread &thread, unsigned out, unsigned name, unsigned view, unsigned server_view, unsigned maximum,
@@ -308,10 +407,17 @@ class Kernel
     unsigned CopyMemory(Thread &thread, const unsigned *arguments, bool write);
     void StartRegistry();
     void ReadRegistry();
+    bool WriteRegistry();
+    bool ReadHive(const std::string &path, const std::shared_ptr<KeyNode> &root);
+    void WriteHives();
+    void LeaveJob(Process &process);
     unsigned FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNode> &node, bool &made, bool is_volatile);
     std::shared_ptr<KeyNode> KeyOf(unsigned handle, unsigned &status);
     unsigned Answer(unsigned buffer, unsigned bytes, unsigned returned, const std::vector<unsigned char> &block, unsigned head);
-    unsigned Transfer(const unsigned *arguments, bool write);
+    std::shared_ptr<HostMemory> MappedFile(const File &file, unsigned size, bool make);
+    unsigned Transfer(Thread &thread, const unsigned *arguments, bool write);
+    unsigned TransferPages(Thread &thread, const unsigned *arguments, bool write);
+    unsigned Transferred(Thread &thread, File &file, const unsigned *arguments, unsigned status, unsigned done);
     std::string HostPath(const std::u16string &name, bool &exists, bool &parent);
 
     unsigned Get(int reg) const { unsigned value = 0; cpu->Get(reg, value); return value; }
@@ -354,9 +460,45 @@ class Kernel
     unsigned SetSignal(unsigned address, unsigned value);
     unsigned StartTimer(unsigned timer, long long due, unsigned period, unsigned dpc);
     unsigned long long RunTimers();
-    ObjectRef SystemToken();
-    unsigned OpenToken(unsigned out, unsigned access);
-    unsigned TokenInformation(unsigned type, std::vector<unsigned char> &block, unsigned base);
+    unsigned long long RunUserTimers();
+    std::shared_ptr<PipeRequest> NewRequest(Thread &thread, const unsigned *arguments, unsigned buffer, unsigned bytes);
+    void FinishRequest(PipeEnd &end, PipeRequest &request, unsigned status, const std::vector<unsigned char> &bytes, unsigned count);
+    unsigned AwaitRequest(Thread &thread, PipeEnd &end, const std::shared_ptr<PipeRequest> &request);
+    void FinishPipeReads(PipeEnd &end);
+    unsigned CheckPipe(const PipeEnd &end, bool write) const;
+    unsigned ReadPipe(Thread &thread, PipeEnd &end, const unsigned *arguments);
+    unsigned WritePipe(Thread &thread, PipeEnd &end, const unsigned *arguments);
+    void LeavePipe(PipeEnd &end);
+    std::shared_ptr<PipeEnd> NewEnd(unsigned choices);
+    bool IsPipe(const std::u16string &name);
+    std::shared_ptr<PipeName> FindPipe(const std::u16string &path);
+    unsigned OpenPipe(const std::u16string &name, unsigned choices, std::shared_ptr<PipeEnd> &end);
+    unsigned ControlPipe(Thread &thread, const std::shared_ptr<PipeEnd> &end, const unsigned *arguments);
+    unsigned QueryPipe(const PipeEnd &end, const unsigned *arguments);
+    unsigned SetPipe(PipeEnd &end, const unsigned *arguments);
+    void CancelPipe(const Thread &thread, PipeEnd &end);
+    friend struct PipeEnd;
+    void StartSecurity();
+    void ConnectToSecurity();
+    unsigned RequestData(const unsigned *a, bool write);
+    unsigned AskSecurity(unsigned message, unsigned reply);
+    std::shared_ptr<Token> SystemToken();
+    std::shared_ptr<Token> TokenOf(Process &process);
+    std::shared_ptr<Token> TokenOf(Thread &thread);
+    std::shared_ptr<Token> CopyToken(const Token &token, bool primary, unsigned level);
+    std::shared_ptr<Token> GetToken(Thread &thread, unsigned handle, unsigned &status);
+    unsigned TokenInformation(const Token &token, unsigned type, std::vector<unsigned char> &block, unsigned base);
+    bool ReadSid(unsigned address, std::vector<unsigned char> &sid);
+    bool ReadAcl(unsigned address, std::vector<unsigned char> &acl);
+    bool ReadGroups(unsigned address, std::vector<Token::Group> &groups);
+    bool ReadPrivileges(unsigned address, std::vector<std::array<unsigned, 3>> &privileges);
+    unsigned LevelAt(unsigned attributes);
+    unsigned SetThreadToken(Thread &thread, const unsigned *arguments);
+    unsigned SetProcessToken(Thread &thread, const unsigned *arguments);
+    void Impersonate(Thread &thread, const std::shared_ptr<Token> &token, unsigned level);
+    unsigned Granted(unsigned descriptor, const Token &token, unsigned access, unsigned map, unsigned &granted, unsigned &verdict);
+    unsigned long long NewLuid();
+    unsigned SecurityControl(unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
     unsigned DeviceControl(const std::u16string &device, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
     ObjectRef FromBody(unsigned body);
     ObjectRef Waitable(unsigned address);
@@ -366,6 +508,7 @@ class Kernel
 #define NT_EXPORT(name, words, fast) unsigned X##name(Thread &, const unsigned *);
 #include "nt_exports.inc"
 #undef NT_EXPORT
+unsigned ListProcesses(const unsigned *);
 #define NT_SERVICE(name) unsigned name(Thread &, const unsigned *);
 #include "nt_services.inc"
 #undef NT_SERVICE
@@ -376,6 +519,7 @@ class Kernel
     X86::Cpu *cpu = nullptr;
     AddressSpace *memory = nullptr;
     Process *now = nullptr;
+    std::vector<std::shared_ptr<Process>> spent;    // ended, and Reap has not seen them yet
     std::unique_ptr<SystemSpace> system;
     std::vector<std::shared_ptr<Process>> processes;
     std::shared_ptr<Process> first;    // the run ends with it
@@ -409,7 +553,12 @@ class Kernel
     std::unordered_map<unsigned, Request> requests;    // IRPs under way
     struct Timer { unsigned long long due; unsigned period, dpc; };
     std::unordered_map<unsigned, Timer> timers;
-    ObjectRef token;
+    std::shared_ptr<Token> system_token;
+    std::shared_ptr<Port> security_port, authority_port;    // the kernel's, and its end of LSASS's
+    ObjectRef kernel_call;    // its own request to connect
+    unsigned long long next_luid = 0x10000, uuid_time = 0;
+    unsigned uuid_sequence = 0;
+    std::array<unsigned char, 6> uuid_seed = {};
     std::vector<ObjectRef> permanent;
     std::unordered_map<Port *, ObjectRef> accepting;
     unsigned next_message = 0;
@@ -440,6 +589,10 @@ class Kernel
     std::map<unsigned, Atom> atoms;    // the global ones, which all programs share
     std::map<unsigned, Atom>::iterator AtomNamed(const std::u16string &name);
     unsigned logged_blocks = 0;
+    std::array<unsigned, 8> memory_key = {};    // of what programs hide in their memory
+    std::map<std::pair<unsigned long long, unsigned long long>, std::weak_ptr<HostMemory>> mapped_files;    // by device and number
+    std::map<std::u16string, std::weak_ptr<PipeName>> pipes;
+    std::vector<std::weak_ptr<UserTimer>> user_timers;
     std::array<unsigned, 256> last_blocks{};
     int blocks = 0;    // left of the slice, where the engine does not count
     unsigned fault_kind = 0, fault_address = 0;
@@ -483,4 +636,6 @@ unsigned Kernel::Create(unsigned out, unsigned attributes, unsigned access, std:
 }
 unsigned long long SystemTime();       // 100 ns since 1601
 unsigned long long InterruptTime();    // 100 ns since the start
+void SetClock(unsigned long long time);    // of this Windows only; the host keeps its own
+long long TimeLeft(long long time);    // until a time a caller wrote; 0 or less when it is over
 } // namespace Nt

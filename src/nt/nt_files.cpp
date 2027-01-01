@@ -11,8 +11,19 @@
 #include <unistd.h>
 namespace Nt
 {
+// What is locked in the files of this run, whoever opened them.
+struct FileLock
+{
+    const File *owner;
+    dev_t device;
+    ino_t inode;
+    unsigned long long from, length;
+    bool exclusive;
+};
+static std::vector<FileLock> file_locks;
 File::~File()
 {
+    std::erase_if(file_locks, [this](const FileLock &lock) { return lock.owner == this; });
     if (descriptor >= 0)
         close(descriptor);
     if (remove)
@@ -88,6 +99,25 @@ std::string Kernel::HostPath(const std::u16string &name, bool &exists, bool &par
     }
     return path;
 }
+// The bytes of a file that a section can write to: what is written into a
+// view is in the file at once and the other way round, as the host sees to it.
+std::shared_ptr<HostMemory> Kernel::MappedFile(const File &file, unsigned size, bool make)
+{
+    struct stat info;
+    if (file.descriptor < 0 || fstat(file.descriptor, &info))
+        return nullptr;
+    auto &known = mapped_files[{(unsigned long long)info.st_dev, (unsigned long long)info.st_ino}];
+    auto memory = known.lock();
+    if ((memory && memory->size >= size) || !make)
+        return memory;
+    if ((fcntl(file.descriptor, F_GETFL) & O_ACCMODE) != O_RDWR || (info.st_size < off_t(size) && ftruncate(file.descriptor, off_t(size))))
+        return nullptr;
+    memory = std::make_shared<HostMemory>(size, file.descriptor);
+    if (!memory->bytes)
+        return nullptr;
+    known = memory;
+    return memory;
+}
 unsigned Kernel::ReadWhole(const File &file, std::vector<unsigned char> &bytes)
 {
     struct stat info;
@@ -112,8 +142,23 @@ unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, un
     std::u16string name;
     if (const unsigned status = ReadName(attributes, name))
         return status;
+    if (IsPipe(name))
+    {
+        std::shared_ptr<PipeEnd> end;
+        const unsigned status = OpenPipe(name, choices, end), opened[2] = {status, 1};
+        if (status)
+            return status;
+        return memory->Put(block, opened) && memory->Put(out, NewHandle(end, access)) ? Success : AccessViolation;
+    }
     if (const auto device = InputNamed(name))
     {
+        const unsigned opened[2] = {Success, 1};
+        return memory->Put(block, opened) && memory->Put(out, NewHandle(device, access)) ? Success : AccessViolation;
+    }
+    if (Resolve(name) == u"\\DEVICE\\KSECDD")
+    {
+        const auto device = std::make_shared<KernelObject>(types["File"]);
+        device->name = u"\\Device\\KsecDD";
         const unsigned opened[2] = {Success, 1};
         return memory->Put(block, opened) && memory->Put(out, NewHandle(device, access)) ? Success : AccessViolation;
     }
@@ -125,6 +170,8 @@ unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, un
     if (exists && stat(path.c_str(), &info))
         return ObjectNameNotFound;
     const bool directory = exists ? S_ISDIR(info.st_mode) : choices & 1;
+    if (exists && !directory && name.ends_with(u'\\'))
+        return 0xc0000033;    // STATUS_OBJECT_NAME_INVALID
     if (exists && (choices & 1) && !directory)
         return NotADirectory;
     if (exists && (choices & 0x40) && directory)
@@ -148,18 +195,96 @@ unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, un
     {
         // GENERIC_WRITE, GENERIC_ALL, FILE_WRITE_DATA, FILE_APPEND_DATA
         const bool write = (access & 0x50000006) || replace || !exists;
-        file->descriptor = open(path.c_str(), (write ? O_RDWR : O_RDONLY) | (exists ? 0 : O_CREAT) | (replace ? O_TRUNC : 0) |
-                                                  O_CLOEXEC, 0666);
+        file->descriptor = open(path.c_str(), (write ? O_RDWR : O_RDONLY) | (exists ? 0 : O_CREAT) | O_CLOEXEC, 0666);
         if (file->descriptor < 0)
+            return AccessDenied;
+        if (replace && MappedFile(*file, 0, false))
+            return 0xc0000243;    // STATUS_USER_MAPPED_FILE
+        if (replace && ftruncate(file->descriptor, 0))
             return AccessDenied;
     }
     // FILE_OPENED, FILE_CREATED, FILE_OVERWRITTEN, FILE_SUPERSEDED
     const unsigned result[2] = {Success, !exists ? 2u : !replace ? 1u : disposition == 0 ? 0u : 3u};
     return memory->Put(block, result) && memory->Put(out, NewHandle(file, access)) ? Success : AccessViolation;
 }
+unsigned Kernel::NtLockFile(Thread &, const unsigned *a)
+{
+    // (file, event, APC, its context, result, offset, length, key, fail at once, exclusive)
+    unsigned status;
+    const auto file = Get<File>(a[0], Kind::File, status);
+    if (!file)
+        return status;
+    unsigned long long from, length;
+    struct stat info;
+    if (!memory->Get(a[5], from) || !memory->Get(a[6], length))
+        return AccessViolation;
+    if (file->descriptor < 0 || fstat(file->descriptor, &info))
+        return InvalidParameter;
+    for (const auto &lock : file_locks)
+        if (lock.device == info.st_dev && lock.inode == info.st_ino && from < lock.from + lock.length && lock.from < from + length &&
+            (lock.exclusive || (a[9] & 0xff)))
+        {
+            if (!(a[8] & 0xff))
+                Log("a wait for a lock of a file is not there yet");
+            return 0xc0000055;    // STATUS_LOCK_NOT_GRANTED
+        }
+    file_locks.push_back({file.get(), info.st_dev, info.st_ino, from, length, (a[9] & 0xff) != 0});
+    const unsigned result[2] = {Success, 0};
+    if (a[1])
+        if (const auto event = Get<Event>(a[1], Kind::Event, status))
+            event->Set(true), Wake();
+    return memory->Put(a[4], result) ? Success : AccessViolation;
+}
+unsigned Kernel::NtUnlockFile(Thread &, const unsigned *a)    // (file, result, offset, length, key)
+{
+    unsigned status;
+    const auto file = Get<File>(a[0], Kind::File, status);
+    if (!file)
+        return status;
+    unsigned long long from, length;
+    if (!memory->Get(a[2], from) || !memory->Get(a[3], length))
+        return AccessViolation;
+    const auto lock = std::find_if(file_locks.begin(), file_locks.end(), [&](const FileLock &one) {
+        return one.owner == file.get() && one.from == from && one.length == length;
+    });
+    if (lock == file_locks.end())
+        return 0xc000007e;    // STATUS_RANGE_NOT_LOCKED
+    file_locks.erase(lock);
+    const unsigned result[2] = {Success, 0};
+    return memory->Put(a[1], result) ? Success : AccessViolation;
+}
+unsigned Kernel::NtDeleteFile(Thread &, const unsigned *a)
+{
+    std::u16string name;
+    if (const unsigned status = ReadName(a[0], name))
+        return status;
+    bool exists, parent;
+    const std::string path = HostPath(name, exists, parent);
+    if (!exists)
+        return parent ? unsigned(ObjectNameNotFound) : 0xc000003a;    // STATUS_OBJECT_PATH_NOT_FOUND
+    return remove(path.c_str()) ? AccessDenied : Success;
+}
 unsigned Kernel::NtCreateFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], a[7], a[8]); }
 unsigned Kernel::NtOpenFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], 1, a[5]); }
-unsigned Kernel::Transfer(const unsigned *a, bool write)
+// A transfer is over: tells those who wait for it.
+unsigned Kernel::Transferred(Thread &thread, File &file, const unsigned *a, unsigned status, unsigned done)
+{
+    const unsigned result[2] = {status, done};
+    if (!memory->Put(a[4], result))
+        return AccessViolation;
+    unsigned ignored;
+    if (const auto event = a[1] ? Get<Event>(a[1], Kind::Event, ignored) : nullptr)
+        event->Set(true), Wake();
+    if (a[2] && status != EndOfFile)
+        thread.apcs.push_back({a[2], a[3], a[4], 0});
+    else if (file.completion && a[3] && status != EndOfFile)
+    {
+        file.completion->packets.push_back({file.completion_key, a[3], status, done});
+        Wake();
+    }
+    return status;
+}
+unsigned Kernel::Transfer(Thread &thread, const unsigned *a, bool write)
 {
     // (file, event, apc, apc context, status block, buffer, bytes, offset, key)
     unsigned status;
@@ -188,25 +313,58 @@ unsigned Kernel::Transfer(const unsigned *a, bool write)
     if (!write && !memory->Write(a[5], bytes.data(), unsigned(done)))
         return AccessViolation;
     file->position = offset + done;
-    const unsigned result[2] = {status, unsigned(done)};
-    if (!memory->Put(a[4], result))
-        return AccessViolation;
-    unsigned ignored;
-    if (const auto event = a[1] ? Get<Event>(a[1], Kind::Event, ignored) : nullptr)
-        event->Set(true);
-    return status;
+    return Transferred(thread, *file, a, status, unsigned(done));
 }
 unsigned Kernel::NtReadFile(Thread &thread, const unsigned *a)
 {
+    if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
+        return ReadPipe(thread, *end, a);
     if (const auto device = std::dynamic_pointer_cast<InputDevice>(Referenced(thread, a[0])))
         return ReadInput(thread, *device, a);
-    return Transfer(a, false);
+    return Transfer(thread, a, false);
 }
-unsigned Kernel::NtWriteFile(Thread &, const unsigned *a) { return Transfer(a, true); }
-unsigned Kernel::NtFlushBuffersFile(Thread &, const unsigned *a)
+unsigned Kernel::NtWriteFile(Thread &thread, const unsigned *a)
+{
+    if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
+        return WritePipe(thread, *end, a);
+    return Transfer(thread, a, true);
+}
+// One transfer whose pages lie apart: a list of their addresses, 64 bits each.
+unsigned Kernel::TransferPages(Thread &thread, const unsigned *a, bool write)
 {
     unsigned status;
-    if (!Get<File>(a[0], Kind::File, status))
+    const auto file = Get<File>(a[0], Kind::File, status);
+    if (!file)
+        return status;
+    long long offset = 0;
+    if (!a[7] || !memory->Get(a[7], offset) || offset < 0 || a[6] & 0xfff)
+        return InvalidParameter;
+    if (file->directory)
+        return InvalidDeviceRequest;
+    std::vector<unsigned char> bytes(a[6]);
+    std::vector<unsigned long long> pages(a[6] >> 12);
+    if (!memory->Read(a[5], pages.data(), unsigned(pages.size() * 8)))
+        return AccessViolation;
+    if (write)
+        for (size_t i = 0; i < pages.size(); ++i)
+            if (!memory->Read(unsigned(pages[i]), &bytes[i << 12], 0x1000))
+                return AccessViolation;
+    const ssize_t done = write ? pwrite(file->descriptor, bytes.data(), bytes.size(), offset)
+                               : pread(file->descriptor, bytes.data(), bytes.size(), offset);
+    if (done < 0)
+        return AccessDenied;
+    if (!write)
+        for (size_t i = 0; i < pages.size() && (i << 12) < size_t(done); ++i)
+            if (!memory->Write(unsigned(pages[i]), &bytes[i << 12], unsigned(std::min<size_t>(0x1000, size_t(done) - (i << 12)))))
+                return AccessViolation;
+    return Transferred(thread, *file, a, !write && !done && a[6] ? unsigned(EndOfFile) : unsigned(Success), unsigned(done));
+}
+unsigned Kernel::NtWriteFileGather(Thread &thread, const unsigned *a) { return TransferPages(thread, a, true); }
+unsigned Kernel::NtReadFileScatter(Thread &thread, const unsigned *a) { return TransferPages(thread, a, false); }
+unsigned Kernel::NtFlushBuffersFile(Thread &thread, const unsigned *a)
+{
+    unsigned status;
+    if (!std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])) && !Get<File>(a[0], Kind::File, status))
         return status;
     const unsigned result[2] = {};
     return memory->Put(a[1], result) ? Success : AccessViolation;
@@ -232,8 +390,10 @@ unsigned Kernel::Inform(const unsigned *a, const std::vector<unsigned char> &out
     const unsigned result[2] = {bytes < out.size() ? unsigned(BufferOverflow) : unsigned(Success), bytes};
     return memory->Write(a[2], out.data(), bytes) && memory->Put(a[1], result) ? result[0] : AccessViolation;
 }
-unsigned Kernel::NtQueryInformationFile(Thread &, const unsigned *a)
+unsigned Kernel::NtQueryInformationFile(Thread &thread, const unsigned *a)
 {
+    if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
+        return QueryPipe(*end, a);
     // (file, status block, buffer, bytes, class)
     unsigned status;
     const auto file = Get<File>(a[0], Kind::File, status);
@@ -296,8 +456,10 @@ unsigned Kernel::NtQueryInformationFile(Thread &, const unsigned *a)
     }
     return InvalidInfoClass;
 }
-unsigned Kernel::NtSetInformationFile(Thread &, const unsigned *a)
+unsigned Kernel::NtSetInformationFile(Thread &thread, const unsigned *a)
 {
+    if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
+        return SetPipe(*end, a);
     unsigned status;
     const auto file = Get<File>(a[0], Kind::File, status);
     if (!file)
@@ -309,8 +471,21 @@ unsigned Kernel::NtSetInformationFile(Thread &, const unsigned *a)
         file->remove = value & 0xff;
     else if (a[4] == 14)
         file->position = value;
+    else if (a[4] == 30)    // FileCompletionInformation: port, key
+    {
+        unsigned words[2];
+        memcpy(words, &value, 8);
+        file->completion = Get<Completion>(words[0], Kind::Completion, status);
+        file->completion_key = words[1];
+        if (!file->completion)
+            return status;
+    }
     else if (a[4] == 20)    // FileEndOfFileInformation
     {
+        // A view whose bytes are gone would end this program, not just the guest.
+        struct stat info;
+        if (!file->directory && MappedFile(*file, 0, false) && !fstat(file->descriptor, &info) && value < info.st_size)
+            return 0xc0000243;    // STATUS_USER_MAPPED_FILE
         if (file->directory || value < 0 || ftruncate(file->descriptor, value))
             return InvalidParameter;
     }
@@ -340,10 +515,11 @@ unsigned Kernel::NtSetInformationFile(Thread &, const unsigned *a)
     const unsigned result[2] = {};
     return memory->Put(a[1], result) ? Success : AccessViolation;
 }
-unsigned Kernel::NtQueryVolumeInformationFile(Thread &, const unsigned *a)
+unsigned Kernel::NtQueryVolumeInformationFile(Thread &thread, const unsigned *a)
 {
     unsigned status;
-    if (!Get<File>(a[0], Kind::File, status))
+    const bool pipe = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])) != nullptr;
+    if (!pipe && !Get<File>(a[0], Kind::File, status))
         return status;
     // A disk of 4 GB, half of it free, in clusters of 4 KB. The real size of
     // the host's is more than some old programs can count.
@@ -358,7 +534,7 @@ unsigned Kernel::NtQueryVolumeInformationFile(Thread &, const unsigned *a)
         out = {Clusters, 0, Free, 0, Sectors, Sector};
         break;
     case 4:    // FileFsDeviceInformation: a disk, mounted
-        out = {7, 0x20};
+        out = {pipe ? 0x11u : 7u, pipe ? 0u : 0x20u};
         break;
     case 5:    // FileFsAttributeInformation
         out = {7, 255, 8, 'N' | 'T' << 16, 'F' | 'S' << 16};
@@ -566,8 +742,10 @@ unsigned Kernel::NtQueryDirectoryFile(Thread &, const unsigned *a)
         event->Set(true);
     return Success;
 }
-unsigned Kernel::NtFsControlFile(Thread &, const unsigned *a)
+unsigned Kernel::NtFsControlFile(Thread &thread, const unsigned *a)
 {
+    if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
+        return ControlPipe(thread, end, a);
     // NTDLL asks at the start whether the volume of the current folder is
     // mounted (FSCTL_IS_VOLUME_MOUNTED).
     const unsigned result[2] = {};

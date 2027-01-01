@@ -16,9 +16,11 @@ struct KeyValue
 struct KeyNode
 {
     std::u16string name;
+    std::vector<unsigned char> type;    // its class, a text that hardly any key has
     unsigned long long written = 0;
     bool deleted = false, is_volatile = false;
     KeyNode *parent = nullptr;
+    std::string hive;    // the host file it was loaded from, as the keys of a user are
     // In the order of their names, without regard to case, as Windows
     // enumerates them.
     std::vector<std::shared_ptr<KeyNode>> keys;

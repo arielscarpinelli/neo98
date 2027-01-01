@@ -75,8 +75,12 @@ CASES = {
 
 def run(name, runner, disk, trace):
     program, script, checks = CASES[name]
-    with tempfile.TemporaryDirectory(prefix='NT', dir=disk) as folder:
-        out = Path(folder)
+    with tempfile.TemporaryDirectory() as folder:
+        disk = nt_disk.linked(disk, folder, {'winlogon.exe': runner.parent / 'winlogon.exe'})
+        (disk / 'WINDOW.EXE').unlink(missing_ok=True)
+        (disk / 'WINDOW.EXE').symlink_to((runner.parent / 'window.exe').resolve())
+        out = disk / 'OUT'
+        out.mkdir()
         one, two, steps = out / '1.bmp', out / '2.bmp', out / 'script.txt'
         words = {'{1}': str(one), '{2}': str(two), '{out}': 'C:\\' + out.name}
         text = '\n'.join(script) + '\n'
@@ -108,10 +112,6 @@ def main():
     runner = test_nt_probe.build_runner(neo98.tool_environment())
     nt_build.build(ROOT / 'tools/nt_logon.c', runner.parent / 'winlogon.exe', test_nt_probe.tool, runner.parent)
     nt_build.build(ROOT / 'tools/nt_window.c', runner.parent / 'window.exe', test_nt_probe.tool, runner.parent)
-    for made, place in (('winlogon.exe', system / 'winlogon.exe'), ('window.exe', disk / 'WINDOW.EXE')):
-        data = (runner.parent / made).read_bytes()
-        if not place.exists() or place.read_bytes() != data:
-            place.write_bytes(data)
     good = True
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         for name, (log, found) in zip(names, pool.map(lambda name: run(name, runner, disk, trace), names)):

@@ -16,8 +16,13 @@ typedef struct { unsigned length; HANDLE root; UNICODE_STRING *name; unsigned at
 #define KERNEL32 API
 #define USER32 API
 #define GDI32 API
+#define NETAPI32 API
+#define ADVAPI32 API
 #define STD __stdcall
 NTDLL int STD NtCreateEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *, unsigned, int);
+NTDLL int STD NtOpenEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *);
+NTDLL int STD NtSetEvent(HANDLE, unsigned *);
+NTDLL int STD NtSetValueKey(HANDLE, UNICODE_STRING *, unsigned, unsigned, const void *, unsigned);
 NTDLL int STD NtOpenKey(HANDLE *, unsigned, OBJECT_ATTRIBUTES *);
 NTDLL int STD NtQueryValueKey(HANDLE, UNICODE_STRING *, unsigned, void *, unsigned, unsigned *);
 NTDLL int STD NtDisplayString(UNICODE_STRING *);
@@ -26,6 +31,8 @@ void *__cdecl memset(void *, int, unsigned);
 KERNEL32 int STD CreateProcessW(const WCHAR *, WCHAR *, void *, void *, int, unsigned, void *, const WCHAR *, STARTUPINFOW *, PROCESS_INFORMATION *);
 KERNEL32 unsigned STD WaitForSingleObject(HANDLE, unsigned);
 KERNEL32 unsigned STD GetLastError(void);
+KERNEL32 void STD SetLastError(unsigned);
+KERNEL32 void STD Sleep(unsigned);
 KERNEL32 unsigned STD GetCurrentProcessId(void);
 KERNEL32 HANDLE STD GetModuleHandleW(const WCHAR *);
 KERNEL32 int STD GetExitCodeProcess(HANDLE, unsigned *);
@@ -57,6 +64,11 @@ USER32 unsigned STD SetTimer(HANDLE, unsigned, unsigned, void *);
 GDI32 HANDLE STD CreateFontW(int, int, int, int, int, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, const WCHAR *);
 GDI32 HANDLE STD SelectObject(HANDLE, HANDLE);
 GDI32 int STD TextOutW(HANDLE, int, int, const WCHAR *, int);
+NETAPI32 unsigned STD NetUserAdd(const WCHAR *, unsigned, const void *, unsigned *);
+NETAPI32 unsigned STD NetLocalGroupAddMembers(const WCHAR *, const WCHAR *, unsigned, const void *, unsigned);
+ADVAPI32 int STD LsaOpenPolicy(UNICODE_STRING *, OBJECT_ATTRIBUTES *, unsigned, HANDLE *);
+ADVAPI32 int STD LsaQueryInformationPolicy(HANDLE, unsigned, void *);
+ADVAPI32 int STD LsaSetInformationPolicy(HANDLE, unsigned, void *);
 
 static void Say(const WCHAR *text)
 {

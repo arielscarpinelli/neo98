@@ -1,0 +1,27 @@
+NEO98: a load whose value nobody uses may still fault, and Windows counts on
+it: the probe of a large stack frame is TEST [ECX],EAX, which touches the guard
+page so that the stack grows. Dropped as dead code, the next page further down
+is touched first, and that one is not there.
+
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -531,7 +531,8 @@
+ 
+       "SSA = LoadMem RegisterClass:$Class, OpSize:#Size, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {
+         "Inline": ["", "Mem"],
+-        "DestSize": "Size"
++        "DestSize": "Size",
++        "HasSideEffects": true
+       },
+ 
+       "SSA:$Value1, SSA:$Value2 = LoadMemPair RegisterClass:$Class, OpSize:#Size, GPR:$Addr, u32:$Offset": {
+@@ -578,7 +579,8 @@
+         "Desc": ["Does a x86 TSO compatible load from memory. Offset must be Invalid()."
+                 ],
+         "Inline": ["", "Memtso"],
+-        "DestSize": "Size"
++        "DestSize": "Size",
++        "HasSideEffects": true
+       },
+ 
+       "StoreMemTSO RegisterClass:$Class, OpSize:#Size, SSA:$Value, GPR:$Addr, GPR:$Offset, OpSize:$Align, MemOffsetType:$OffsetType, u8:$OffsetScale": {

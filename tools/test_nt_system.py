@@ -32,19 +32,6 @@ import test_nt_probe  # noqa: E402
 DESKTOP = bytes((165, 110, 58))    # blue, green, red
 
 
-def without_winlogon(disk, folder):
-    """The same disk through links, without the stand-in test_nt_gui.py puts there."""
-    for path in disk.iterdir():
-        if path.name.upper() != 'WINDOWS':
-            (folder / path.name).symlink_to(path.resolve())
-    for place in ('WINDOWS', 'WINDOWS/system32'):
-        (folder / place).mkdir()
-        for path in (disk / place).iterdir():
-            if path.name.lower() not in ('system32', 'winlogon.exe'):
-                (folder / place / path.name).symlink_to(path.resolve())
-    return folder
-
-
 def main():
     disk = nt_disk.DISK
     system = disk / 'WINDOWS/system32'
@@ -56,7 +43,7 @@ def main():
     picture.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         command = [str(runner), *(argument for argument in sys.argv[1:] if argument == '--trace'), '--system', '--limit', '3000000',
-                   '--screen', str(picture), str(without_winlogon(disk, Path(folder))), 'C:\\WINDOWS\\system32\\smss.exe']
+                   '--screen', str(picture), str(nt_disk.linked(disk, folder, {'winlogon.exe': None})), 'C:\\WINDOWS\\system32\\smss.exe']
         result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
     print(result.stdout, end='')
     pixels = picture.read_bytes()[54:] if picture.exists() else b''

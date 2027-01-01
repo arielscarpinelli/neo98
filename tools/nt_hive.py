@@ -121,28 +121,36 @@ def read(data, out):
         values[rest[1].lower()] = (rest[1], kind, raw)
 
 
-def defaults(out):
-    """What Setup adds from the answers of the user: here, English."""
+# What an English disc with service pack 3 says about itself; tools/nt_textmode.py reads it from the disc.
+ENGLISH = {'ansi': '1252', 'oem': '437', 'mac': '10000', 'language': '0409', 'layout': '00000409', 'pack': '3'}
+
+
+def defaults(out, disc=ENGLISH):
+    """What Setup adds from the disc and the computer."""
     def put(key, **values):
         here = out.setdefault(key.lower(), (key, {}))[1]
         for name, text in values.items():
             here[name.lower()] = (name, SZ, (text + '\0').encode('utf-16le')) if isinstance(text, str) else (name, DWORD, struct.pack('<I', text))
-    put(CONTROL + r'\Nls\CodePage', ACP='1252', OEMCP='437', MACCP='10000')
-    put(CONTROL + r'\Nls\Language', Default='0409', InstallLanguage='0409')
-    put(CONTROL + r'\Nls\Locale', **{'': '00000409'})
-    put(VERSION, CurrentVersion='5.1', CurrentBuildNumber='2600', CSDVersion='Service Pack 3', SystemRoot='C:\\WINDOWS',
+    put(CONTROL + r'\Nls\CodePage', ACP=disc['ansi'], OEMCP=disc['oem'], MACCP=disc['mac'])
+    put(CONTROL + r'\Nls\Language', Default=disc['language'], InstallLanguage=disc['language'])
+    put(CONTROL + r'\Nls\Locale', **{'': '0000' + disc['language']})
+    put(VERSION, CurrentVersion='5.1', CurrentBuildNumber='2600', SystemRoot='C:\\WINDOWS',
         ProductName='Microsoft Windows XP', PathName='C:\\WINDOWS')
+    if disc['pack']:
+        put(VERSION, CSDVersion='Service Pack ' + disc['pack'])
     # Setup is over. Until then CSRSS passes over the policies of side by side
     # assemblies and WINLOGON.EXE starts Setup.
     put(CONTROL.split(r'\CurrentControlSet')[0] + r'\Setup', SystemSetupInProgress=0, SetupType=0, CmdLine='')
 
 
-def make(files, target):
-    """files: the bytes of each INF. Writes the registry, returns its size."""
+def make(files, target, more=(), disc=ENGLISH):
+    """files: the bytes of each INF; more: texts to add, as (key, name, text). Writes the registry, returns its size."""
     out = {}
     for name in FILES:
         read(files[name], out)
-    defaults(out)
+    defaults(out, disc)
+    for key, name, text in more:
+        out.setdefault(key.lower(), (key, {}))[1][name.lower()] = (name, SZ, (text + '\0').encode('utf-16le'))
     blob, count = [b'NXR1'], 0
     for key, values in out.values():
         path = key.encode('utf-16le')
@@ -154,3 +162,18 @@ def make(files, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b''.join(blob))
     return len(out), count
+
+
+def part(registry, root, target):
+    """Writes one key of a registry with all below it as a file of its own, as NTUSER.DAT is."""
+    data, at, blob, root = Path(registry).read_bytes(), 4, [b'NXR1'], root.lower()
+    while at + 12 <= len(data):
+        key_size, name_size, kind, size = struct.unpack_from('<HHII', data, at)
+        at += 12
+        key = data[at:at + key_size * 2].decode('utf-16le')
+        end = at + key_size * 2 + (0 if name_size == 0xffff else name_size * 2) + size
+        if (key.lower() + '\\').startswith(root + '\\'):
+            key = '\\Hive' + key[len(root):]
+            blob.append(struct.pack('<HHII', len(key), name_size, kind, size) + key.encode('utf-16le') + data[at + key_size * 2:end])
+        at = end
+    Path(target).write_bytes(b''.join(blob))

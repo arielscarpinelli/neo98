@@ -13,6 +13,11 @@ HostMemory::HostMemory(unsigned wanted) : size((wanted + Granularity - 1) & ~(Gr
     void *pages = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     bytes = pages == MAP_FAILED ? nullptr : static_cast<unsigned char *>(pages);
 }
+HostMemory::HostMemory(unsigned wanted, int descriptor) : size((wanted + Granularity - 1) & ~(Granularity - 1))
+{
+    void *pages = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+    bytes = pages == MAP_FAILED ? nullptr : static_cast<unsigned char *>(pages);
+}
 HostMemory::~HostMemory()
 {
     if (bytes)
@@ -119,6 +124,9 @@ unsigned AddressSpace::Allocate(unsigned &base, unsigned &size, unsigned type, u
         base = start;
         size = unsigned(end - start);
     }
+    if (type & Mem::Commit && region->shared && !region->shared->committed.empty())
+        for (unsigned at = base - region->base; at < base - region->base + size; at += PageSize)
+            region->shared->committed.at((region->offset + at) / PageSize) = true;
     if (type & Mem::Commit)
         for (unsigned at = base; at - base < size;)
         {
@@ -148,6 +156,10 @@ unsigned AddressSpace::Allocate(unsigned &base, unsigned &size, unsigned type, u
             at += count * PageSize;
         }
     return Success;
+}
+bool AddressSpace::Committed(const Region &region, size_t page)
+{
+    return region.pages[page] && (!region.shared || region.shared->committed.empty() || region.shared->committed.at(region.offset / PageSize + page));
 }
 unsigned AddressSpace::Free(unsigned &base, unsigned &size, unsigned type)
 {
@@ -237,6 +249,7 @@ unsigned AddressSpace::Map(unsigned &base, unsigned size, unsigned protect, unsi
     made.pages.assign(size / PageSize, protect);
     made.used.assign(size / PageSize, true);
     made.shared = std::move(shared);
+    made.offset = offset;
     made.file = file;
     regions.emplace(at, std::move(made));
     base = at;

@@ -35,7 +35,7 @@ Microsoft is not used. Activation is not bypassed.
 | 2 | LPC, SMSS, CSRSS, WIN32K.SYS, a frame buffer | WIN32K.SYS starts and draws |
 | 3 | Input, fonts, child processes, console | Notepad and CMD can be used |
 | 4 | WINLOGON, LSASS, SERVICES, RPC, themes, Explorer | logon and desktop, with the Luna theme |
-| 5 | Direct3D, OpenGL, Glide, sound, network | 3DMark03 runs, and Descent 3 with Glide and with OpenGL, with sound |
+| 5 | Direct3D, OpenGL, Glide, sound, network | 3DMark05 runs, and Descent 3 with Glide and with OpenGL, and The Chronicles of Riddick: Escape from Butcher Bay with OpenGL, with sound |
 | 6 | Setup, seamless mode, packages | an app to install |
 
 Two games are the yardsticks:

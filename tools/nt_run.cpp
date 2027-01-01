@@ -24,6 +24,10 @@ int main(int count, char **arguments)
             options.userinit = arguments[++at];
         else if (!strcmp(arguments[at], "--blocks") && at + 1 < count)    // where the engine reports them: Unicorn
             options.blocks = unsigned(strtoul(arguments[++at], nullptr, 16));
+        else if (!strcmp(arguments[at], "--setup") && at + 1 < count)
+            options.setup = arguments[++at];
+        else if (!strcmp(arguments[at], "--keep"))
+            options.keep = true;
         else if (!strcmp(arguments[at], "--system"))
             options.system = true;
         else if (!strcmp(arguments[at], "--win32k"))
@@ -32,7 +36,7 @@ int main(int count, char **arguments)
             options.limit = strtoull(arguments[++at], nullptr, 0);
     if (count - at < 2)
     {
-        fprintf(stderr, "nt-run [--userinit PROGRAM] [--script FILE] [--trace] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
+        fprintf(stderr, "nt-run [--userinit PROGRAM] [--setup PROGRAM] [--keep] [--script FILE] [--trace] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
         return 125;
     }
     options.drive_c = arguments[at];

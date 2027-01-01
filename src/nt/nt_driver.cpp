@@ -155,7 +155,8 @@ Kernel::Module *Kernel::LoadModule(const std::string &name, unsigned &status)
                std::min({section.raw, (section.size + 0xfff) & ~0xfffu, image.size - section.rva}));
     const bool library = modules.empty();
     module->base = library ? LibraryBase : image.base;
-    if (!system->Map(module->base, image.size, memory, X86::Prot::Read | X86::Prot::Write))
+    // Most drivers are linked for 10000h, where programs have their memory.
+    if (module->base < 0x80000000 || !system->Map(module->base, image.size, memory, X86::Prot::Read | X86::Prot::Write))
     {
         module->base = system->MapView(image.size, memory);
         if (!module->base)

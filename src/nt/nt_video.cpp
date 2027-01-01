@@ -39,6 +39,8 @@ static std::vector<ModeInformation> Modes()
 unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size,
                                unsigned &returned)
 {
+    if (device == u"\\Device\\KsecDD")
+        return SecurityControl(code, in, in_size, out, out_size, returned);
     static const auto modes = Modes();
     auto answer = [&](const void *data, unsigned size) -> unsigned {
         if (out_size < size)

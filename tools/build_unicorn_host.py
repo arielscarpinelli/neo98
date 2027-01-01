@@ -284,6 +284,26 @@ def patch_cputlb_c_codeclean(text):
             !uc_mem_hook_installed(''')
 
 
+def patch_cputlb_c_faultload(text):
+    """Look at the entry again after a fault hook let a read go on.
+
+    A hook that gives the page its rights (a guard page of a stack) drops the
+    entry of the page on the way. `load_helper` compared the address with its
+    copy from before the hook, took that for a hit, and read through the dropped
+    entry: a crash of the host at an address of the guest.
+    """
+    before = re.compile(r'''( +)uc->invalid_error = UC_ERR_OK;
+ +/\* If the TLB entry is for a different page, reload and try again\.  \*/
+(?= +if \(!tlb_hit\(env->uc, tlb_addr, addr\)\))''')
+    begin = text.index('\nload_helper(CPUArchState *env')
+    end = text.index('\nstatic', begin)
+    part, count = before.subn(lambda m: m[0] + f'''{m[1]}entry = tlb_entry(env, mmu_idx, addr);
+{m[1]}tlb_addr = code_read ? entry->addr_code : entry->addr_read;
+''', text[begin:end])
+    assert count == 2, count
+    return text[:begin] + part + text[end:]
+
+
 def patch_unicorn_common_h(text):
     """A page cache in front of find_memory_mapping.
 
@@ -742,6 +762,7 @@ PATCHES = {
     'codeclean': {'qemu/include/exec/exec-all.h': patch_exec_all_h_codeclean,
                   'qemu/accel/tcg/translate-all.c': patch_translate_all_c_codeclean,
                   'qemu/accel/tcg/cputlb.c': patch_cputlb_c_codeclean},
+    'faultload': {'qemu/accel/tcg/cputlb.c': patch_cputlb_c_faultload},
     'exitcheck': {'qemu/include/exec/gen-icount.h': patch_gen_icount_h_exitcheck},
     'budget': {'qemu/include/exec/gen-icount.h': patch_gen_icount_h_budget,
                'qemu/include/exec/cpu-defs.h': patch_cpu_defs_h_budget,

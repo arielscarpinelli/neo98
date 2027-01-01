@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "nt_registry.h"
 #include "nt_kernel.h"
+#include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <algorithm>
@@ -78,6 +80,10 @@ void Kernel::StartRegistry()
     };
     ReadRegistry();
     make({u"USER", u".DEFAULT"});
+    // The text mode of Setup leaves these two empty, and LSASS fills them in
+    // when it first runs.
+    make({u"MACHINE", u"SECURITY"});
+    make({u"MACHINE", u"SAM"});
     make({u"MACHINE", u"HARDWARE"})->is_volatile = true;
     make({u"MACHINE", u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion"});
     auto text_of = [](const std::u16string &text) {
@@ -87,6 +93,13 @@ void Kernel::StartRegistry()
     if (!options.userinit.empty())
         make({u"MACHINE", u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion", u"Winlogon"})
             ->SetValue(u"Userinit", 1, text_of({options.userinit.begin(), options.userinit.end()}));
+    if (!options.setup.empty())
+    {
+        const auto setup = make({u"MACHINE", u"SYSTEM", u"Setup"});
+        setup->SetValue(u"SystemSetupInProgress", 4, {1, 0, 0, 0});
+        setup->SetValue(u"SetupType", 4, {1, 0, 0, 0});
+        setup->SetValue(u"CmdLine", 1, text_of({options.setup.begin(), options.setup.end()}));
+    }
     // What the start of a computer finds out about it.
     const auto machine = make({u"MACHINE", u"HARDWARE", u"DESCRIPTION", u"System"});
     machine->SetValue(u"Identifier", 1, text_of(u"AT/AT COMPATIBLE"));
@@ -108,16 +121,22 @@ void Kernel::StartRegistry()
 }
 void Kernel::ReadRegistry()
 {
-    // What tools/nt_hive.py made from the INF files of the disc: for each key
-    // or value the lengths, then the texts.
     bool exists, parent;
     const std::string path = HostPath(u"\\SystemRoot\\system32\\config\\neoxp.registry", exists, parent);
+    if (exists)
+        ReadHive(path, registry);
+}
+bool Kernel::ReadHive(const std::string &path, const std::shared_ptr<KeyNode> &root)
+{
+    // What tools/nt_hive.py made from the INF files of the disc: for each key
+    // or value the lengths, then the texts and the data, or the class of a
+    // key. The first part of each path stands for the root.
     std::ifstream file(path, std::ios::binary);
     const std::vector<char> all{std::istreambuf_iterator<char>(file), {}};
-    if (!exists || all.size() < 4 || memcmp(all.data(), "NXR1", 4))
-        return;
+    if (all.size() < 4 || memcmp(all.data(), "NXR1", 4))
+        return false;
     std::u16string last;
-    auto node = registry;
+    auto node = root;
     for (size_t at = 4; at + 12 <= all.size();)
     {
         unsigned short lengths[2];
@@ -135,7 +154,7 @@ void Kernel::ReadRegistry()
         at += key.size() * 2 + name_size;
         if (key != last)
         {
-            node = registry;
+            node = root;
             for (size_t from = key.find(u'\\', 1); from != std::u16string::npos;)
             {
                 const size_t to = key.find(u'\\', from + 1);
@@ -148,8 +167,127 @@ void Kernel::ReadRegistry()
         }
         if (value)
             node->SetValue(name, kind[0], {all.data() + at, all.data() + at + kind[1]});
+        else if (kind[1])
+            node->type.assign(all.data() + at, all.data() + at + kind[1]);
         at += kind[1];
     }
+    return true;
+}
+// All but what is volatile, in the form ReadHive takes, and only then in the
+// place of the file before.
+static bool WriteHive(const KeyNode &root, const std::u16string &root_name, const std::string &path)
+{
+    std::vector<char> out = {'N', 'X', 'R', '1'};
+    auto text = [&](const std::u16string &letters) {
+        const auto *bytes = reinterpret_cast<const char *>(letters.data());
+        out.insert(out.end(), bytes, bytes + letters.size() * 2);
+    };
+    auto head = [&](size_t key, unsigned name, unsigned type, size_t size) {
+        const unsigned short lengths[2] = {(unsigned short)key, (unsigned short)name};
+        const unsigned kind[2] = {type, unsigned(size)};
+        out.insert(out.end(), reinterpret_cast<const char *>(lengths), reinterpret_cast<const char *>(lengths + 2));
+        out.insert(out.end(), reinterpret_cast<const char *>(kind), reinterpret_cast<const char *>(kind + 2));
+    };
+    std::function<void(const KeyNode &, const std::u16string &)> write = [&](const KeyNode &node, const std::u16string &key) {
+        head(key.size(), 0xffff, 0, node.type.size());
+        text(key);
+        out.insert(out.end(), node.type.begin(), node.type.end());
+        for (const auto &value : node.values)
+        {
+            head(key.size(), unsigned(value.name.size()), value.type, value.data.size());
+            text(key);
+            text(value.name);
+            out.insert(out.end(), value.data.begin(), value.data.end());
+        }
+        for (const auto &child : node.keys)
+            if (!child->is_volatile && !child->deleted && child->hive.empty())
+                write(*child, key + u"\\" + child->name);
+    };
+    write(root, root_name);
+    const std::string fresh = path + ".new";
+    std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
+    file.write(out.data(), std::streamsize(out.size()));
+    file.close();
+    std::error_code error;
+    if (file)
+        std::filesystem::rename(fresh, path, error);
+    return file && !error;
+}
+bool Kernel::WriteRegistry()
+{
+    bool exists, parent;
+    const std::string path = HostPath(u"\\SystemRoot\\system32\\config\\neoxp.registry", exists, parent);
+    if (parent && WriteHive(*registry, u"\\Registry", path))
+        return true;
+    Log("the registry cannot be written to " + path);
+    return false;
+}
+// The files of the users, when the machine stops with them in use.
+void Kernel::WriteHives()
+{
+    std::function<void(const KeyNode &)> visit = [&](const KeyNode &node) {
+        if (!node.hive.empty() && !WriteHive(node, u"\\Hive", node.hive))
+            Log("the registry cannot be written to " + node.hive);
+        for (const auto &child : node.keys)
+            visit(*child);
+    };
+    visit(*registry);
+}
+unsigned Kernel::NtLoadKey(Thread &, const unsigned *a)
+{
+    // (the key to make, the file)
+    std::u16string name;
+    if (const unsigned status = ReadName(a[1], name))
+        return status;
+    bool exists, parent, made;
+    const std::string path = HostPath(name, exists, parent);
+    if (!exists && !parent)
+        return 0xc000003a;    // STATUS_OBJECT_PATH_NOT_FOUND
+    std::shared_ptr<KeyNode> node;
+    if (const unsigned status = FindKey(a[0], true, node, made, false))
+        return status;
+    if (!node->hive.empty())
+        return 0xc0000043;    // STATUS_SHARING_VIOLATION
+    if (exists && !ReadHive(path, node))
+    {
+        if (made)
+            std::erase(node->parent->keys, node);
+        return 0xc000015c;    // STATUS_NOT_REGISTRY_FILE
+    }
+    node->hive = path;
+    return Success;
+}
+unsigned Kernel::NtLoadKey2(Thread &thread, const unsigned *a) { return NtLoadKey(thread, a); }
+unsigned Kernel::NtUnloadKey(Thread &, const unsigned *a)
+{
+    std::shared_ptr<KeyNode> node;
+    bool made;
+    if (const unsigned status = FindKey(a[0], false, node, made, false))
+        return status;
+    if (node->hive.empty())
+        return InvalidParameter;
+    // Not while somebody has one of its keys open.
+    std::function<bool(const KeyNode &)> in_use = [&](const KeyNode &key) {
+        return std::any_of(key.keys.begin(), key.keys.end(), [&](const auto &child) { return child.use_count() > 1 || in_use(*child); });
+    };
+    if (node.use_count() > 2 || in_use(*node))
+        return CannotDelete;
+    if (!WriteHive(*node, u"\\Hive", node->hive))
+        return 0xc000014d;    // STATUS_REGISTRY_IO_FAILED
+    std::erase(node->parent->keys, node);
+    return Success;
+}
+unsigned Kernel::NtSaveKeyEx(Thread &thread, const unsigned *a) { return NtSaveKey(thread, a); }    // the third says which format
+unsigned Kernel::NtSaveKey(Thread &, const unsigned *a)
+{
+    unsigned status;
+    const auto node = KeyOf(a[0], status);
+    if (!node)
+        return status;
+    const auto file = Get<File>(a[1], Kind::File, status);
+    if (!file)
+        return status;
+    return WriteHive(*node, u"\\Hive", file->path) ? Success : 0xc000014d;
 }
 unsigned Kernel::FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNode> &node, bool &made, bool is_volatile)
 {
@@ -191,6 +329,10 @@ unsigned Kernel::FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNo
             continue;
         if (part.size() > 255)
             return InvalidParameter;
+        // The kernel makes SECURITY\SAM a link to SAM\SAM, where the accounts
+        // database is. It leads nowhere until LSASS makes that one.
+        if (node->parent && node->parent->parent == registry.get() && !CompareNames(part, u"SAM") && !CompareNames(node->name, u"SECURITY"))
+            node = node->parent->Key(u"SAM");
         auto next = node->Key(part);
         if (!next)
         {
@@ -216,6 +358,14 @@ unsigned Kernel::NtCreateKey(Thread &, const unsigned *a)
         return status;
     if (a[6] && !memory->Put(a[6], made ? 1u : 2u))
         return AccessViolation;
+    std::u16string type;
+    if (made && a[4])
+    {
+        if (!ReadString(a[4], type))
+            return AccessViolation;
+        const auto *bytes = reinterpret_cast<const unsigned char *>(type.data());
+        key->node->type.assign(bytes, bytes + type.size() * 2);
+    }
     return memory->Put(a[0], NewHandle(key, a[1])) ? Success : AccessViolation;
 }
 unsigned Kernel::NtOpenKey(Thread &, const unsigned *a)
@@ -272,9 +422,13 @@ static void Add(std::vector<unsigned char> &block, std::initializer_list<unsigne
 static bool KeyBlock(const KeyNode &node, unsigned type, std::vector<unsigned char> &block, unsigned &head)
 {
     const unsigned name = unsigned(node.name.size() * 2);
-    unsigned key_name = 0, value_name = 0, value_data = 0;
+    const unsigned own = unsigned(node.type.size());
+    unsigned key_name = 0, key_type = 0, value_name = 0, value_data = 0;
     for (const auto &key : node.keys)
+    {
         key_name = std::max(key_name, unsigned(key->name.size() * 2));
+        key_type = std::max(key_type, unsigned(key->type.size()));
+    }
     for (const auto &value : node.values)
     {
         value_name = std::max(value_name, unsigned(value.name.size() * 2));
@@ -285,8 +439,21 @@ static bool KeyBlock(const KeyNode &node, unsigned type, std::vector<unsigned ch
     switch (type)
     {
     case 0: Add(block, {0, name}); break;                      // KeyBasicInformation
-    case 1: Add(block, {0, 0xffffffff, 0, name}); break;       // KeyNodeInformation, without a class
-    case 2: Add(block, {0, 0xffffffff, 0, keys, key_name, 0, values, value_name, value_data}); head = 44; return true;
+    case 1:    // KeyNodeInformation
+        Add(block, {0, own ? 24 + name : 0xffffffff, own, name});
+        head = 24;
+        Add(block, node.name.data(), name);
+        Add(block, node.type.data(), own);
+        return true;
+    case 2:    // KeyFullInformation
+        Add(block, {0, own ? 44 : 0xffffffff, own, keys, key_name, key_type, values, value_name, value_data});
+        head = 44;
+        Add(block, node.type.data(), own);
+        return true;
+    case 4:    // KeyCachedInformation: numbers only, in 28h bytes with the padding
+        Add(block, {0, keys, key_name, values, value_name, value_data, name, 0});
+        head = unsigned(block.size());
+        return true;
     default: return false;
     }
     head = unsigned(block.size());

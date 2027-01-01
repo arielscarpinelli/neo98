@@ -71,6 +71,7 @@ void Kernel::MakeNames()
     link(u"\\DosDevices", u"\\??");
     link(u"\\??\\C:", u"\\Device\\HarddiskVolume1");
     link(u"\\SystemRoot", u"\\Device\\HarddiskVolume1\\WINDOWS");
+    StartSecurity();
 }
 unsigned Kernel::NtCreateDirectoryObject(Thread &, const unsigned *a) { return Create(a[0], a[2], a[1], std::make_shared<Object>(Kind::Directory)); }
 unsigned Kernel::NtOpenDirectoryObject(Thread &, const unsigned *a) { return Open(a[0], a[2], a[1], Kind::Directory); }
@@ -131,7 +132,13 @@ std::u16string Kernel::KindName(const Object &object)
 {
     static const std::pair<Kind, const char16_t *> all[] = {
         {Kind::Event, u"Event"}, {Kind::Mutant, u"Mutant"}, {Kind::Semaphore, u"Semaphore"}, {Kind::Section, u"Section"},
-        {Kind::Directory, u"Directory"}, {Kind::Link, u"SymbolicLink"}, {Kind::Port, u"Port"}, {Kind::KeyedEvent, u"KeyedEvent"}};
+        {Kind::Directory, u"Directory"}, {Kind::Link, u"SymbolicLink"}, {Kind::Port, u"Port"}, {Kind::KeyedEvent, u"KeyedEvent"},
+        {Kind::Thread, u"Thread"}, {Kind::Process, u"Process"}, {Kind::File, u"File"}, {Kind::Pipe, u"File"},
+        {Kind::Key, u"Key"}, {Kind::Completion, u"IoCompletion"}, {Kind::Timer, u"Timer"}};
+    if (object.kind == Kind::Other)
+        for (const auto &[name, type] : types)
+            if (type == static_cast<const KernelObject &>(object).type)
+                return std::u16string(name.begin(), name.end());
     for (const auto &[kind, name] : all)
         if (kind == object.kind)
             return name;

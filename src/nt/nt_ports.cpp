@@ -8,7 +8,7 @@
 #include <cstring>
 namespace Nt
 {
-enum : unsigned { RequestType = 1, ReplyType = 2, Datagram = 3, ClientDied = 6, ConnectionRequest = 10 };
+enum : unsigned { RequestType = 1, ReplyType = 2, Datagram = 3, PortClosed = 5, ClientDied = 6, ConnectionRequest = 10 };
 struct Header    // PORT_MESSAGE
 {
     unsigned short data, total, type, data_offset;
@@ -66,6 +66,15 @@ unsigned Kernel::Connect(Thread &thread, unsigned out, unsigned name_at, unsigne
     answer->asked = server;
     answer->port = std::make_shared<Port>();
     answer->port->server = server;
+    if (server == security_port)
+    {
+        answer->port->own = std::make_shared<Port>();
+        answer->port->peer = answer->port->own;
+        if (!memory->Put(out, NewHandle(answer->port, 0x1f0001)))
+            return AccessViolation;
+        ConnectToSecurity();
+        return Success;
+    }
     unsigned size = 0;
     if (info_size && !memory->Get(info_size, size))
         return AccessViolation;
@@ -114,6 +123,51 @@ unsigned Kernel::Connect(Thread &thread, unsigned out, unsigned name_at, unsigne
         return memory->Put(out, NewHandle(answer->port, 0x1f0001)) ? Success : AccessViolation;
     });
 }
+// What SeRmInitPhase1 and its thread do in Windows: LSASS says that it is
+// there, connects to the kernel's port, and the kernel connects to LSASS's.
+void Kernel::StartSecurity()
+{
+    for (const char16_t *name : {u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", u"\\SeLsaInitEvent"})
+    {
+        const auto event = std::make_shared<Event>();
+        event->manual = true;
+        SetName(event, name);
+        permanent.push_back(event);
+    }
+    security_port = std::make_shared<Port>();
+    SetName(security_port, u"\\SeRmCommandPort");
+    permanent.push_back(security_port);
+}
+void Kernel::ConnectToSecurity()
+{
+    const auto object = Named(u"\\SeLsaCommandPort", true);
+    if (!object || object->kind != Kind::Port)
+        return;
+    const auto server = std::static_pointer_cast<Port>(object);
+    const auto answer = std::make_shared<Awaited>();
+    answer->asked = server;
+    answer->port = authority_port = std::make_shared<Port>();
+    answer->port->server = server;
+    Letter letter;
+    letter.bytes.resize(sizeof(Header));
+    HeadOf(letter.bytes) = {0, sizeof(Header), ConnectionRequest, 0, 4, 0, answer->id = ++next_message, 0};
+    kernel_call = answer;
+    server->queue.push_back(std::move(letter));
+    Wake();
+}
+unsigned Kernel::AskSecurity(unsigned message, unsigned reply)
+{
+    // The number of the command, in whose place the status goes back: audit
+    // settings, and logon sessions that come and go. The kernel keeps none
+    // of them, so there is nothing that could fail.
+    std::vector<unsigned char> bytes;
+    if (!ReadMessage(message, bytes))
+        return AccessViolation;
+    HeadOf(bytes).type = ReplyType;
+    if (bytes.size() >= sizeof(Header) + 4)
+        memset(bytes.data() + sizeof(Header), 0, 4);
+    return memory->Write(reply, bytes.data(), unsigned(bytes.size())) ? Success : AccessViolation;
+}
 unsigned Kernel::NtConnectPort(Thread &thread, const unsigned *a) { return Connect(thread, a[0], a[1], a[3], a[4], a[5], a[6], a[7]); }
 unsigned Kernel::NtSecureConnectPort(Thread &thread, const unsigned *a) { return Connect(thread, a[0], a[1], a[3], a[5], a[6], a[7], a[8]); }
 unsigned Kernel::NtAcceptConnectPort(Thread &, const unsigned *a)
@@ -124,7 +178,7 @@ unsigned Kernel::NtAcceptConnectPort(Thread &, const unsigned *a)
         return AccessViolation;
     const Header head = HeadOf(bytes);
     const auto client = ThreadById(head.thread);
-    const auto answer = client ? std::static_pointer_cast<Awaited>(client->answer_to) : nullptr;
+    const auto answer = std::static_pointer_cast<Awaited>(client ? client->answer_to : kernel_call);
     if (!answer || answer->id != head.id)
         return 0xc000022f;    // STATUS_REPLY_MESSAGE_MISMATCH
     answer->bytes = bytes;
@@ -138,10 +192,20 @@ unsigned Kernel::NtAcceptConnectPort(Thread &, const unsigned *a)
     const auto port = std::make_shared<Port>();
     port->server = answer->asked;
     port->peer = answer->port;
-    port->client = client->id;
+    port->client = client ? client->id : 0;
     port->context = a[1];
     answer->port->peer = port;
     answer->port->own = port;
+    answer->port->closed = [this](Port &self) {
+        if (ended)
+            return;
+        Letter letter;
+        letter.bytes.resize(sizeof(Header) + 8);
+        HeadOf(letter.bytes) = {8, (unsigned short)(sizeof(Header) + 8), PortClosed, 0, now ? now->id : 0, current ? current->id : 0, ++next_message, 0};
+        letter.context = self.own->context;
+        self.server->queue.push_back(std::move(letter));
+        Wake();
+    };
     if (answer->section)
     {
         unsigned base = 0;
@@ -225,6 +289,11 @@ unsigned Kernel::NtReplyWaitReceivePort(Thread &thread, const unsigned *a)
     const unsigned all[5] = {a[0], a[1], a[2], a[3], 0};
     return NtReplyWaitReceivePortEx(thread, all);
 }
+unsigned Kernel::NtListenPort(Thread &thread, const unsigned *a)    // (port, the request to connect)
+{
+    const unsigned all[5] = {a[0], 0, 0, a[1], 0};
+    return NtReplyWaitReceivePortEx(thread, all);
+}
 unsigned Kernel::Send(Thread &thread, const std::shared_ptr<Port> &port, unsigned message, unsigned type, unsigned &id)
 {
     Letter letter;
@@ -246,6 +315,8 @@ unsigned Kernel::Send(Thread &thread, const std::shared_ptr<Port> &port, unsigne
 }
 unsigned Kernel::SendAndWait(Thread &thread, const std::shared_ptr<Port> &port, unsigned message, unsigned reply)
 {
+    if (port->server && port->server == security_port)
+        return AskSecurity(message, reply);
     const auto answer = std::make_shared<Awaited>();
     thread.answer_to = answer;
     if (const unsigned error = Send(thread, port, message, RequestType, answer->id))
@@ -256,6 +327,30 @@ unsigned Kernel::SendAndWait(Thread &thread, const std::shared_ptr<Port> &port, 
         return memory->Write(reply, answer->bytes.data(), unsigned(answer->bytes.size())) ? answer->status : unsigned(AccessViolation);
     });
 }
+// What does not fit into a message stays with the client, and the message says
+// where: a count and that many pairs of address and size.
+unsigned Kernel::RequestData(const unsigned *a, bool write)
+{
+    // (port, message, which, buffer, bytes, done)
+    Header head;
+    unsigned count, place[2];
+    if (!memory->Get(a[1], head))
+        return AccessViolation;
+    const auto client = ThreadById(head.thread);
+    if (!client || !client->process->memory || !head.data_offset)
+        return InvalidParameter;
+    if (!memory->Get(a[1] + head.data_offset, count))
+        return AccessViolation;
+    if (a[2] >= count || !memory->Get(a[1] + head.data_offset + 4 + a[2] * 8, place) || a[4] > place[1])
+        return InvalidParameter;
+    std::vector<unsigned char> bytes(a[4]);
+    AddressSpace &from = write ? *memory : *client->process->memory, &to = write ? *client->process->memory : *memory;
+    if (!from.Read(write ? a[3] : place[0], bytes.data(), a[4]) || !to.Write(write ? place[0] : a[3], bytes.data(), a[4]))
+        return AccessViolation;
+    return a[5] && !memory->Put(a[5], a[4]) ? AccessViolation : Success;
+}
+unsigned Kernel::NtReadRequestData(Thread &, const unsigned *a) { return RequestData(a, false); }
+unsigned Kernel::NtWriteRequestData(Thread &, const unsigned *a) { return RequestData(a, true); }
 unsigned Kernel::NtRequestPort(Thread &thread, const unsigned *a)
 {
     unsigned status, id;
@@ -306,7 +401,6 @@ void Kernel::TellPorts(Thread &thread)
     }
     thread.end_ports.clear();
 }
-unsigned Kernel::NtImpersonateClientOfPort(Thread &, const unsigned *) { return Success; }    // all are the system
 std::shared_ptr<Thread> Kernel::ThreadById(unsigned id)
 {
     for (const auto &thread : threads)

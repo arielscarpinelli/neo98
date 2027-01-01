@@ -23,7 +23,7 @@ unsigned Kernel::TypeOf(const Object &object)
 {
     static const std::pair<Kind, const char *> names[] = {
         {Kind::Event, "Event"}, {Kind::Semaphore, "Semaphore"}, {Kind::Thread, "Thread"}, {Kind::Process, "Process"},
-        {Kind::Section, "Section"}, {Kind::File, "File"}, {Kind::Port, "Port"}};
+        {Kind::Section, "Section"}, {Kind::File, "File"}, {Kind::Pipe, "File"}, {Kind::Port, "Port"}};
     if (object.kind == Kind::Other)
         return static_cast<const KernelObject &>(object).type;
     for (const auto &[kind, name] : names)
@@ -99,6 +99,12 @@ unsigned Kernel::Body(const ObjectRef &object)
         break;
     }
     default:
+        if (const auto token = dynamic_cast<const Token *>(object.get()))
+        {
+            system->Put(body + 0x18, token->session_id);
+            system->Put(body + 0x80, token->primary ? 1u : 2u);
+            system->Put(body + 0x84, token->level);
+        }
         break;
     }
     return body;
@@ -366,7 +372,7 @@ unsigned Kernel::StartTimer(unsigned timer, long long due, unsigned period, unsi
 {
     const bool was = timers.contains(timer);
     system->Put(timer + 4, 0u);
-    const unsigned long long wait = due < 0 ? -due : std::max(due - (long long)SystemTime(), 0ll);
+    const unsigned long long wait = (unsigned long long)std::max(TimeLeft(due), 0ll);
     timers[timer] = {InterruptTime() + wait, period, dpc};
     return was;
 }
@@ -502,6 +508,8 @@ unsigned Kernel::XMmMapViewOfSection(Thread &, const unsigned *a)
     if (!object || object->kind != Kind::Section || !owner || owner->kind != Kind::Process)
         return InvalidHandle;
     const auto &section = static_cast<Section &>(*object);
+    if (!static_cast<Process &>(*owner).memory)
+        return 0xc000010a;    // STATUS_PROCESS_IS_TERMINATING
     auto &space = *static_cast<Process &>(*owner).memory;
     unsigned base = system->Get<unsigned>(a[2]), size = system->Get<unsigned>(a[6]);
     const unsigned offset = unsigned(system->Get<unsigned long long>(a[5])) & ~0xffffu;
@@ -523,7 +531,10 @@ unsigned Kernel::XMmMapViewOfSection(Thread &, const unsigned *a)
 unsigned Kernel::XMmUnmapViewOfSection(Thread &, const unsigned *a)
 {
     const auto owner = FromBody(a[0]);
-    return owner && owner->kind == Kind::Process ? static_cast<Process &>(*owner).memory->Unmap(a[1]) : unsigned(InvalidHandle);
+    if (!owner || owner->kind != Kind::Process)
+        return InvalidHandle;
+    const auto &space = static_cast<Process &>(*owner).memory;
+    return space ? space->Unmap(a[1]) : unsigned(Success);    // it went with the process
 }
 unsigned Kernel::XMmSecureVirtualMemory(Thread &, const unsigned *a) { return a[0] ? a[0] : 1; }
 unsigned Kernel::XMmUnsecureVirtualMemory(Thread &, const unsigned *) { return 0; }
@@ -831,34 +842,24 @@ unsigned Kernel::XObCheckObjectAccess(Thread &, const unsigned *a)
 }
 unsigned Kernel::XObSetSecurityDescriptorInfo(Thread &, const unsigned *) { return Success; }
 unsigned Kernel::XObAssignSecurity(Thread &, const unsigned *) { return Success; }
-ObjectRef Kernel::SystemToken()
-{
-    if (!token)
-    {
-        token = std::make_shared<KernelObject>(types["Token"]);
-        const unsigned body = Body(token);
-        system->Put(body + 0x18, 0x3e7ull);    // the logon session of the system
-        system->Put(body + 0x80, 1u);          // a primary token
-    }
-    return token;
-}
-unsigned Kernel::XPsReferencePrimaryToken(Thread &, const unsigned *) { return Hold(SystemToken()); }
-unsigned Kernel::XPsReferenceImpersonationToken(Thread &, const unsigned *) { return 0; }
 unsigned Kernel::XSeCaptureSubjectContext(Thread &thread, const unsigned *a)
 {
     // SECURITY_SUBJECT_CONTEXT: client token, level, primary token, process
-    system->Put(a[0], 0u);
-    system->Put(a[0] + 4, 0u);
-    system->Put(a[0] + 8, Hold(SystemToken()));
+    system->Put(a[0], thread.token ? Hold(thread.token) : 0);
+    system->Put(a[0] + 4, thread.token ? thread.token->level : 0);
+    system->Put(a[0] + 8, Hold(TokenOf(*thread.process)));
     system->Put(a[0] + 12, thread.process->id);
     return 0;
 }
 unsigned Kernel::XSeReleaseSubjectContext(Thread &thread, const unsigned *a)
 {
-    const unsigned primary = system->Get<unsigned>(a[0] + 8);
-    if (primary)
-        XObfDereferenceObject(thread, &primary);
-    system->Put(a[0] + 8, 0u);
+    for (const unsigned offset : {0u, 8u})
+    {
+        const unsigned held = system->Get<unsigned>(a[0] + offset);
+        if (held)
+            XObfDereferenceObject(thread, &held);
+        system->Put(a[0] + offset, 0u);
+    }
     return 0;
 }
 unsigned Kernel::XSeLockSubjectContext(Thread &, const unsigned *) { return 0; }
@@ -1026,6 +1027,11 @@ unsigned Kernel::XKeRemoveSystemServiceTable(Thread &, const unsigned *)
 // ------------------------------------------------- the memory of a process
 void Kernel::Attach(Thread &thread, Process *process)
 {
+    if (!process->memory)
+    {
+        Log("kernel code attaches to an ended process");
+        process = thread.Space();
+    }
     thread.attached.push_back(process);
     MoveTo(thread);
 }
@@ -1145,7 +1151,7 @@ unsigned Kernel::XObFindHandleForObject(Thread &, const unsigned *a)
     const auto owner = FromBody(a[0]);
     if (owner && owner->kind == Kind::Process)
         for (const auto &[handle, entry] : static_cast<Process &>(*owner).handles)
-            if (entry.object->body == a[1])
+            if (a[1] ? entry.object->body == a[1] : TypeOf(*entry.object) == a[2])    // no object: any of the type
                 return system->Put(a[4], handle), 1;
     return 0;
 }
@@ -1156,7 +1162,6 @@ unsigned Kernel::XObGetObjectSecurity(Thread &, const unsigned *a)
     return Success;
 }
 unsigned Kernel::XObReleaseObjectSecurity(Thread &, const unsigned *) { return 0; }
-unsigned Kernel::XPsRevertToSelf(Thread &, const unsigned *) { return 0; }
 unsigned Kernel::XPsSetProcessPriorityByClass(Thread &, const unsigned *) { return 0; }
 unsigned Kernel::XPoRequestShutdownEvent(Thread &, const unsigned *a)
 {
@@ -1186,12 +1191,6 @@ unsigned Kernel::XSeDeleteAccessState(Thread &thread, const unsigned *a)
     const unsigned subject = a[0] + 0x1c;
     return XSeReleaseSubjectContext(thread, &subject);
 }
-unsigned Kernel::XSeCreateClientSecurity(Thread &, const unsigned *a)
-{
-    memset(system->Host(a[3], 0x3c), 0, 0x3c);
-    system->Put(a[3] + 0x0c, Hold(SystemToken()));
-    return Success;
-}
 unsigned Kernel::XSeDeassignSecurity(Thread &, const unsigned *a)
 {
     if (const unsigned descriptor = system->Get<unsigned>(a[0]))
@@ -1199,65 +1198,7 @@ unsigned Kernel::XSeDeassignSecurity(Thread &, const unsigned *a)
     system->Put(a[0], 0u);
     return Success;
 }
-unsigned Kernel::XSeImpersonateClientEx(Thread &, const unsigned *) { return Success; }
 unsigned Kernel::XSeReleaseSecurityDescriptor(Thread &, const unsigned *) { return 0; }
-unsigned Kernel::TokenInformation(unsigned type, std::vector<unsigned char> &block, unsigned base)
-{
-    auto add = [&](std::initializer_list<unsigned> words) {
-        for (const unsigned word : words)
-            block.insert(block.end(), reinterpret_cast<const unsigned char *>(&word), reinterpret_cast<const unsigned char *>(&word) + 4);
-    };
-    // S-1-5-18, the system itself; S-1-5-32-544, the administrators
-    switch (type)
-    {
-    case 1: add({base + 8, 0, 0x101, 0x05000000, 18}); break;                                       // TokenUser
-    case 2: add({1, base + 12, 0xf, 0x201, 0x05000000, 32, 544}); break;                            // TokenGroups
-    case 3: add({0}); break;                                                                        // TokenPrivileges
-    case 4: case 5: add({base + 4, 0x101, 0x05000000, 18}); break;                                  // owner, group
-    case 8: add({1}); break;                                                                        // TokenType: primary
-    case 10: add({0x3e8, 0, 0x3e7, 0, 0xffffffff, 0x7fffffff, 1, 0, 0, 0, 1, 0, 0x3e9, 0}); break;   // TokenStatistics
-    case 12: add({0}); break;                                                                       // TokenSessionId
-    default: return InvalidInfoClass;
-    }
-    return Success;
-}
-unsigned Kernel::XSeQueryInformationToken(Thread &, const unsigned *a)
-{
-    // (token, class, out): a block of pool, or the session id itself
-    std::vector<unsigned char> block;
-    if (a[1] == 12)
-        return system->Put(a[2], 0u), Success;
-    const unsigned at = system->Allocate(64);
-    if (const unsigned status = TokenInformation(a[1], block, at))
-        return system->Free(at), status;
-    memcpy(system->Host(at, 64), block.data(), block.size());
-    system->Put(a[2], at);
-    return Success;
-}
-unsigned Kernel::OpenToken(unsigned out, unsigned access) { return memory->Put(out, NewHandle(SystemToken(), access)) ? Success : AccessViolation; }
-unsigned Kernel::NtOpenProcessToken(Thread &, const unsigned *a) { return OpenToken(a[2], a[1]); }
-unsigned Kernel::NtOpenProcessTokenEx(Thread &, const unsigned *a)
-{
-    kernel_handle = memory->kernel && a[2] & 0x200;
-    return OpenToken(a[3], a[1]);
-}
-unsigned Kernel::NtOpenThreadToken(Thread &, const unsigned *) { return 0xc000007c; }    // STATUS_NO_TOKEN
-unsigned Kernel::NtOpenThreadTokenEx(Thread &, const unsigned *) { return 0xc000007c; }
-unsigned Kernel::NtQueryInformationToken(Thread &, const unsigned *a)
-{
-    // (token, class, buffer, bytes, returned)
-    if (!FindHandle(a[0]))
-        return InvalidHandle;
-    std::vector<unsigned char> block;
-    if (const unsigned status = TokenInformation(a[1], block, a[2]))
-        return status;
-    if (a[4])
-        memory->Put(a[4], unsigned(block.size()));
-    if (a[3] < block.size())
-        return BufferTooSmall;
-    return memory->Write(a[2], block.data(), unsigned(block.size())) ? Success : AccessViolation;
-}
-unsigned Kernel::NtAdjustPrivilegesToken(Thread &, const unsigned *) { return Success; }
 unsigned Kernel::NtQueryObject(Thread &thread, const unsigned *a)
 {
     // (handle, class, buffer, bytes, returned)
@@ -1274,6 +1215,18 @@ unsigned Kernel::NtQueryObject(Thread &thread, const unsigned *a)
     }
     if (a[1] == 4)    // ObjectHandleFlagInformation
         return memory->Put(a[2], (unsigned short)0) ? Success : AccessViolation;
+    if (a[1] == 2)    // ObjectTypeInformation: the counts stay 0
+    {
+        const std::u16string type = KindName(*object);
+        const unsigned bytes = unsigned(type.size() * 2), need = 0x60 + ((bytes + 2 + 3) & ~3u);
+        if (a[4])
+            memory->Put(a[4], need);
+        if (a[3] < need)
+            return InfoLengthMismatch;
+        unsigned out[24] = {bytes | (bytes + 2) << 16, a[2] + 0x60, 1, 1};
+        out[0x4c / 4] = 0x1f01ff;    // the rights that are valid
+        return memory->Put(a[2], out) && memory->Write(a[2] + 0x60, type.c_str(), bytes + 2) ? Success : AccessViolation;
+    }
     if (a[1] != 1)
         return InvalidInfoClass;
     const unsigned bytes = unsigned(object->name.size() * 2), need = 8 + (bytes ? bytes + 2 : 0);
@@ -1342,8 +1295,10 @@ unsigned Kernel::NtDeviceIoControlFile(Thread &thread, const unsigned *a)
     const unsigned result[2] = {status, returned};
     return memory->Put(a[4], result) ? status : unsigned(AccessViolation);
 }
-unsigned Kernel::NtCancelIoFile(Thread &, const unsigned *a)
+unsigned Kernel::NtCancelIoFile(Thread &thread, const unsigned *a)
 {
+    if (const auto end = std::dynamic_pointer_cast<PipeEnd>(Referenced(thread, a[0])))
+        CancelPipe(thread, *end);
     const unsigned result[2] = {};
     return memory->Put(a[1], result) ? Success : AccessViolation;
 }

@@ -3,6 +3,7 @@
 // The services are in nt_services.cpp and nt_files.cpp.
 #include "nt_kernel.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstring>
@@ -18,11 +19,13 @@ static constexpr unsigned SharedAlias = 0xffdf0000, Kpcr = 0xffdff000, KpcrSelec
 static constexpr unsigned ContextBytes = 0x2cc, ContextFull = 0x10007;
 static constexpr int Slice = 50000;    // blocks
 
+static std::atomic<long long> clock_offset;    // what Windows set its clock to, against the host's
 unsigned long long SystemTime()
 {
     using namespace std::chrono;
-    return 116444736000000000ull + duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count() / 100;
+    return 116444736000000000ull + duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count() / 100 + clock_offset;
 }
+void SetClock(unsigned long long time) { clock_offset += static_cast<long long>(time - SystemTime()); }
 unsigned long long InterruptTime()
 {
     using namespace std::chrono;
@@ -48,10 +51,11 @@ Kernel::~Kernel()
     for (auto &process : processes)
         process->handles.clear();
     for (auto &thread : threads)
-        if (thread->registers)
+        if (thread->registers && thread->process->cpu)
             thread->process->cpu->FreeContext(thread->registers);
     threads.clear();
     first.reset();
+    spent.clear();
     processes.clear();
 }
 Process::~Process()
@@ -59,6 +63,29 @@ Process::~Process()
     if (system && cpu)
         system->Detach(*cpu);
     delete cpu;
+}
+// The record of an ended process stays, others may still name it. Its processor
+// and its memory are large, and there are only so many processors.
+void Kernel::Reap()
+{
+    std::erase_if(spent, [this](const std::shared_ptr<Process> &process) {
+        if (process.get() == now || process == first)
+            return false;
+        for (const auto &thread : threads)
+            if (std::find(thread->attached.begin(), thread->attached.end(), process.get()) != thread->attached.end())
+                return false;
+        for (const auto &thread : threads)
+            if (thread->process == process.get() && thread->registers)
+            {
+                process->cpu->FreeContext(thread->registers);
+                thread->registers = nullptr;
+            }
+        system->Detach(*process->cpu);
+        delete process->cpu;
+        process->cpu = nullptr;
+        process->memory.reset();
+        return true;
+    });
 }
 void Kernel::Enter(Process *process)
 {
@@ -310,6 +337,8 @@ std::shared_ptr<Process> Kernel::NewProcess()
     process->memory->system = process->system = system.get();
     process->id = next_id += 4;
     process->created = SystemTime();
+    if (now)
+        process->token = TokenOf(*now);
     process->cookie = unsigned(SystemTime()) * 2654435761u | 1;
     made.SetInterruptHook(OnInterrupt, this);
     made.SetFaultHook(OnFault, this);
@@ -630,6 +659,10 @@ void Kernel::FinishProcess(Process &process)
     if (process.done)
         return;
     process.done = true;
+    for (const auto &one : processes)
+        if (one.get() == &process)
+            spent.push_back(one);
+    LeaveJob(process);
     // Its handles are closed. They go at the end of this function, when the
     // table is empty already: what they let go may look at it.
     const auto closed = std::move(process.handles);
@@ -883,6 +916,11 @@ void Kernel::Schedule()
             sleeping = true;
             next = std::min(next, RunTimers());
         }
+        if (const auto due = RunUserTimers(); due != ~0ull)
+        {
+            sleeping = true;
+            next = std::min(next, due);
+        }
         if (!script.empty())
         {
             next = std::min(next, RunScript());
@@ -908,12 +946,22 @@ bool Kernel::Run()
     if (!Start())
         return false;
     bool next = true;
+    unsigned long long turn_ends = 0;
     while (!ended)
     {
+        // A thread that calls and calls never uses up its blocks. Its turn ends
+        // by the clock, but not in the middle of kernel code.
+        if (!next && !current->in_kernel && InterruptTime() >= turn_ends)
+            next = true;
         if (next || current->state != Thread::State::Ready || current->suspended)
+        {
             Schedule();
+            turn_ends = InterruptTime() + 150000;    // 15 ms
+        }
         if (ended)
             break;
+        if (!spent.empty())
+            Reap();
         next = false;
         memory->kernel = true;
         if (current->dying && !current->leaving && !current->in_kernel)
@@ -966,6 +1014,9 @@ bool Kernel::Run()
             Trap(*current, X86::CpuError::Exception);
         }
     }
+    if (options.keep)
+        WriteRegistry();
+    WriteHives();
     return failure.empty();
 }
 } // namespace Nt

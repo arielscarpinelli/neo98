@@ -29,6 +29,7 @@ struct Region
     std::vector<unsigned> pages;    // rights of each page, 0 while it is only reserved
     std::vector<bool> used;         // was committed before: its bytes have to be cleared
     std::shared_ptr<HostMemory> shared;
+    unsigned offset = 0;            // of the view in the shared bytes
     std::string file;               // what an image or a mapped file came from
 };
 // Bytes more than one process can have at once.
@@ -36,7 +37,11 @@ struct HostMemory
 {
     unsigned char *bytes = nullptr;
     unsigned size = 0;
+    // Of a section that is only reserved at first: the pages somebody asked
+    // for since, through any view. They can be used before that all the same.
+    std::vector<bool> committed;
     explicit HostMemory(unsigned size);
+    HostMemory(unsigned size, int descriptor);    // the bytes of a file, which has as many
     ~HostMemory();
 };
 class AddressSpace
@@ -51,6 +56,8 @@ class AddressSpace
     unsigned Map(unsigned &base, unsigned size, unsigned protect, unsigned type, std::shared_ptr<HostMemory> shared,
                  const std::string &file, unsigned offset = 0, bool top = false);
     // A block of the kernel's own choice at any page: the PEB, the TEBs.
+    // Whether a page is there, not only reserved.
+    static bool Committed(const Region &region, size_t page);
     bool Place(unsigned base, unsigned size, unsigned protect, std::shared_ptr<HostMemory> shared = nullptr);
     unsigned Unmap(unsigned base);
     Region *Find(unsigned address);
