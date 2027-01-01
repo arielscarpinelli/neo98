@@ -1861,6 +1861,8 @@ private:
     unsigned OpenGLApi(unsigned entry, const unsigned *args);
     OpenGL::Context *OpenGLContext(unsigned dhglrc);
     void OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture);
+    void OpenGLReadScreen();
+    void OpenGLSettle();
     void OpenGLRelease();
     void OpenGLStateSync();   // before a saved state: src/x86_opengl.cpp
     void OpenGLStateLoaded(); // and after one was loaded
