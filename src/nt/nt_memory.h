@@ -22,6 +22,7 @@ enum : unsigned { Commit = 0x1000, Reserve = 0x2000, Decommit = 0x4000, Release 
                   Private = 0x20000, Mapped = 0x40000, TopDown = 0x100000, Image = 0x1000000 };
 }
 struct HostMemory;
+class SystemSpace;
 struct Region
 {
     unsigned base = 0, size = 0, allocation_protect = 0, type = 0;
@@ -48,7 +49,7 @@ class AddressSpace
     unsigned Protect(unsigned &base, unsigned &size, unsigned protect, unsigned &old);
     // A view: shared bytes, or none, in which case the pages are private.
     unsigned Map(unsigned &base, unsigned size, unsigned protect, unsigned type, std::shared_ptr<HostMemory> shared,
-                 const std::string &file, unsigned offset = 0);
+                 const std::string &file, unsigned offset = 0, bool top = false);
     // A block of the kernel's own choice at any page: the PEB, the TEBs.
     bool Place(unsigned base, unsigned size, unsigned protect, std::shared_ptr<HostMemory> shared = nullptr);
     unsigned Unmap(unsigned base);
@@ -65,6 +66,10 @@ class AddressSpace
     static bool ValidProtect(unsigned protect);
     static unsigned CpuRights(unsigned protect);
     X86::Cpu &cpu;
+    // While original kernel code or a service it called runs, the system half
+    // can be used too.
+    SystemSpace *system = nullptr;
+    bool kernel = false;
 
   private:
     bool Room(unsigned base, unsigned size) const;

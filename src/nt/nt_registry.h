@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The registry in memory. Hive files are not read or written yet; the kernel
-// makes the few keys NTDLL looks for, and programs add theirs.
+// The registry in memory. It starts from the file tools/nt_hive.py makes of the
+// INF files of the disc; real hive files are not read or written yet.
 #pragma once
 #include <memory>
 #include <string>

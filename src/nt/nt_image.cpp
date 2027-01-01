@@ -35,6 +35,7 @@ std::shared_ptr<Image> Image::Parse(std::vector<unsigned char> data, const std::
     image->dll_characteristics = At<unsigned short>(b, optional + 70);
     image->stack_reserve = At<unsigned>(b, optional + 72);
     image->stack_commit = At<unsigned>(b, optional + 76);
+    image->exports = At<unsigned>(b, optional + 96);
     const unsigned table = optional + At<unsigned short>(b, pe + 20), count = At<unsigned short>(b, pe + 6);
     if (image->machine != 0x14c || !image->size || image->size > 0x40000000 || image->headers > b.size() ||
         image->headers > image->size || table + 40ull * count > b.size())
@@ -46,7 +47,8 @@ std::shared_ptr<Image> Image::Parse(std::vector<unsigned char> data, const std::
                         At<unsigned>(b, at + 16), At<unsigned>(b, at + 36)};
         if (!section.size)
             section.size = section.raw;
-        if ((section.rva & 0xfff) || section.rva > image->size || section.size > image->size - section.rva ||
+        // Drivers are laid out in the file as in memory, across page borders.
+        if (((section.rva & 0xfff) && section.rva != section.offset) || section.rva > image->size || section.size > image->size - section.rva ||
             (section.raw && (section.offset > b.size() || section.raw > b.size() - section.offset)))
             return nullptr;
         image->sections.push_back(section);

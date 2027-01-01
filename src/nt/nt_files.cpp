@@ -186,7 +186,7 @@ unsigned Kernel::Transfer(const unsigned *a, bool write)
         return AccessViolation;
     unsigned ignored;
     if (const auto event = a[1] ? Get<Event>(a[1], Kind::Event, ignored) : nullptr)
-        event->set = true;
+        event->Set(true);
     return status;
 }
 unsigned Kernel::NtReadFile(Thread &, const unsigned *a) { return Transfer(a, false); }
@@ -275,6 +275,14 @@ unsigned Kernel::NtQueryVolumeInformationFile(Thread &, const unsigned *a)
     unsigned status;
     if (!Get<File>(a[0], Kind::File, status))
         return status;
+    if (a[4] == 5)    // FileFsAttributeInformation
+    {
+        struct { unsigned attributes = 0x7, name = 255, bytes = 8; char16_t text[4] = {u'N', u'T', u'F', u'S'}; } volume;
+        const unsigned count[2] = {Success, 20};
+        if (a[3] < 20)
+            return InfoLengthMismatch;
+        return memory->Write(a[2], &volume, 20) && memory->Put(a[1], count) ? Success : AccessViolation;
+    }
     if (a[4] != 4)    // FileFsDeviceInformation
         return InvalidInfoClass;
     if (a[3] < 8)

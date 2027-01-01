@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The screen: what a video miniport answers, for the original FRAMEBUF.DLL.
+// It sees plain memory in one of a few modes, and nothing of a real card.
+#include "nt_kernel.h"
+#include <cstring>
+#include <fstream>
+namespace Nt
+{
+struct ModeInformation    // VIDEO_MODE_INFORMATION
+{
+    unsigned length = 80, index, width, height, stride, planes = 1, bits, frequency = 60, wide, high;
+    unsigned color_bits[3], masks[3], attributes = 3, bitmap_width, bitmap_height, driver = 0;
+};
+static_assert(sizeof(ModeInformation) == 80);
+static const unsigned short sizes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 1024}};
+static std::vector<ModeInformation> Modes()
+{
+    std::vector<ModeInformation> all;
+    for (const auto &size : sizes)
+        for (const unsigned bits : {16u, 32u})
+        {
+            ModeInformation mode;
+            mode.index = unsigned(all.size());
+            mode.width = mode.bitmap_width = size[0];
+            mode.height = mode.bitmap_height = size[1];
+            mode.bits = bits;
+            mode.stride = size[0] * bits / 8;
+            mode.wide = 320;
+            mode.high = 240;
+            const bool deep = bits == 32;
+            const unsigned depths[3] = {deep ? 8u : 5u, deep ? 8u : 6u, deep ? 8u : 5u};
+            const unsigned masks[3] = {deep ? 0xff0000u : 0xf800u, deep ? 0xff00u : 0x7e0u, deep ? 0xffu : 0x1fu};
+            memcpy(mode.color_bits, depths, 12);
+            memcpy(mode.masks, masks, 12);
+            all.push_back(mode);
+        }
+    return all;
+}
+unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size,
+                               unsigned &returned)
+{
+    static const auto modes = Modes();
+    auto answer = [&](const void *data, unsigned size) -> unsigned {
+        if (out_size < size)
+            return BufferTooSmall;
+        returned = size;
+        return memory->Write(out, data, size) ? Success : AccessViolation;
+    };
+    if (device == u"\\Device\\Video0")
+        switch (code)
+        {
+        case 0x23001c:    // the entries of WIN32K.SYS: there is no plug and play device behind it
+        {
+            unsigned words[5];
+            if (in_size < sizeof words || !memory->Get(in, words))
+                return BufferTooSmall;
+            words[2] = words[3] = words[4] = 0;
+            return answer(words, sizeof words);
+        }
+        case 0x23000c: case 0x230028: case 0x23002c: case 0x230410: case 0x23041c: case 0x23043c: return Success;
+        case 0x230010: return answer("\1\0\0\0", 4);    // the monitor is on
+        case 0x230024: return answer("\1", 1);          // the card of the text mode
+        case 0x230404:
+        {
+            const unsigned count[2] = {unsigned(modes.size()), sizeof(ModeInformation)};
+            return answer(count, sizeof count);
+        }
+        case 0x230400: return answer(modes.data(), unsigned(modes.size() * sizeof(ModeInformation)));
+        case 0x230408: return answer(&modes[screen.mode], sizeof(ModeInformation));
+        case 0x23040c:
+        {
+            unsigned mode;
+            if (!memory->Get(in, mode) || (mode &= 0x3fffffff) >= modes.size())
+                return InvalidParameter;
+            screen.mode = mode;
+            screen.width = modes[mode].width;
+            screen.height = modes[mode].height;
+            screen.bits = modes[mode].bits;
+            screen.stride = modes[mode].stride;
+            Log("the screen has " + std::to_string(screen.width) + " by " + std::to_string(screen.height) + " points of " +
+                std::to_string(screen.bits) + " bits");
+            return out_size >= 4 ? answer("\0\0\0\0", 4) : unsigned(Success);
+        }
+        case 0x230458:
+        {
+            const unsigned bytes = 8 << 20;
+            if (!screen.memory)
+            {
+                screen.memory = std::make_shared<HostMemory>(bytes);
+                screen.base = system->MapView(bytes, screen.memory);
+            }
+            const unsigned map[4] = {screen.base, bytes, screen.base, modes[screen.mode].stride * modes[screen.mode].height};
+            return screen.base ? answer(map, sizeof map) : unsigned(NoMemory);
+        }
+        case 0x23045c: return Success;
+        }
+    char text[96];
+    snprintf(text, sizeof text, " is asked %08x, %u bytes in, %u out", code, in_size, out_size);
+    Log(std::string(device.begin(), device.end()) + text);
+    return InvalidDeviceRequest;
+}
+bool Kernel::SaveScreen(const std::string &path) const
+{
+    if (!screen.memory || !screen.width)
+        return false;
+    // A bitmap file of 24 bits, from the last row up.
+    const unsigned row = (screen.width * 3 + 3) & ~3u, size = row * screen.height;
+    unsigned char head[54] = {'B', 'M'};
+    const unsigned total = 54 + size, fields[] = {54, 40, screen.width, screen.height, 0x00180001, 0, size};
+    memcpy(head + 2, &total, 4);
+    memcpy(head + 10, fields, sizeof fields);
+    std::vector<unsigned char> rows(size);
+    for (unsigned y = 0; y < screen.height; ++y)
+        for (unsigned x = 0; x < screen.width; ++x)
+        {
+            const unsigned char *from = screen.memory->bytes + y * screen.stride + x * screen.bits / 8;
+            unsigned char *to = &rows[(screen.height - 1 - y) * row + x * 3];
+            if (screen.bits == 32)
+                memcpy(to, from, 3);
+            else
+            {
+                const unsigned color = from[0] | from[1] << 8;
+                to[0] = (unsigned char)((color & 31) * 255 / 31);
+                to[1] = (unsigned char)((color >> 5 & 63) * 255 / 63);
+                to[2] = (unsigned char)((color >> 11) * 255 / 31);
+            }
+        }
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(head), sizeof head);
+    file.write(reinterpret_cast<const char *>(rows.data()), std::streamsize(rows.size()));
+    return file.good();
+}
+} // namespace Nt

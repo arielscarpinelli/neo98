@@ -135,3 +135,62 @@ Left out, and needed later:
 - There is no security: every access is granted. The context of an exception
   carries the general registers, not those of the FPU and SSE.
 - Waits on keyed events, and the priorities of threads.
+
+## Phase 2
+
+The kernel now has a system half, which all processes share, and starts
+Windows XP the way it starts itself:
+
+```sh
+build/analysis-venv/bin/python tools/test_nt_system.py            # --trace lists every call
+NEO98_CPU=unicorn build/analysis-venv/bin/python tools/test_nt_system.py
+```
+
+`tools/nt_disk.py` also copies what this needs from the disc, and
+`tools/nt_hive.py` makes the first registry of the disc's HIVE*.INF files, as
+Setup does.
+
+### Decision: NTOSKRNL.EXE is a library
+
+WIN32K.SYS imports some 370 functions of NTOSKRNL.EXE. Many only compute:
+strings, heaps, atoms, bitmaps, security identifiers. The kernel loads the
+original file from the user's disc and lets those run as they are. It never
+starts it. Each function that touches the state of the system (objects, waits,
+memory, processes, devices) has its entry replaced by a gate to a native one.
+So have the services under their `Nt` and `Zw` names, which are those of
+phase 1. A function that is on neither list stops the run with its name.
+
+How it works:
+
+- Objects are native. One that original code asks for gets a body in the
+  system half, with the fields of service pack 3 that WIN32K.SYS reads.
+- A native function that calls original code leaves a continuation behind and
+  returns. Nothing waits on the host's stack.
+- Exceptions of kernel code are dispatched natively, along the chain of
+  handlers at the KPCR.
+- Ports (LPC), directories and symbolic links of the object manager, process
+  creation and the memory of another process are there for SMSS and CSRSS.
+- The screen is a native `\Device\Video0` under the original FRAMEBUF.DLL,
+  which is one of the drivers the registry of the disc names for VgaSave. It
+  has modes from 640 by 480 to 1280 by 1024 in 16 and 32 bits.
+
+### Result: WIN32K.SYS starts and paints
+
+SMSS makes its directories, links and known DLLs and loads WIN32K.SYS. It starts
+CSRSS, whose WINSRV brings up the window manager. FRAMEBUF.DLL sets 640 by 480
+by 32, and WIN32K.SYS fills the screen with the desktop's color of the disc's
+registry, 58 110 165. CSRSS and SMSS then find each other through ports, and
+SMSS looks for WINLOGON.EXE. It is not on the disk of the test, so SMSS ends
+with the error Windows ends with, c000021a. That is about 8600 calls in 0.6 s
+on FEX and 1.5 s on Unicorn.
+
+Left out, and needed later:
+
+- Nothing but the background is drawn yet: no window, no text, no pointer.
+- The end of a process or a thread is not told to WIN32K.SYS.
+- Input, and the plug and play notices WIN32K.SYS waits for.
+- A server port cannot give a view of its own section to a client yet.
+- Everything runs as the system, and every access is granted.
+- `NtNotifyChangeKey` never reports a change.
+- Real hive files. The gaps of phase 1 in file views, FPU contexts and keyed
+  events are still there.

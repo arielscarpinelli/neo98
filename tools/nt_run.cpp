@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Runs one native Windows program on NeoXP's kernel (src/nt):
-//     nt-run [--trace] [--limit calls] FOLDER-OF-C C:\PROGRAM.EXE [command line]
+//     nt-run [--trace] [--win32k | --system] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\PROGRAM.EXE [command line]
 // The text of NtDisplayString goes to the standard output, notes and the
 // trace to the standard error. The exit status is the program's, 125 when it
 // did not come to its end.
@@ -11,15 +11,22 @@
 int main(int count, char **arguments)
 {
     Nt::Kernel::Options options;
+    const char *screen = nullptr;
     int at = 1;
     for (; at < count && !strncmp(arguments[at], "--", 2); ++at)
         if (!strcmp(arguments[at], "--trace"))
             options.trace = true;
+        else if (!strcmp(arguments[at], "--screen") && at + 1 < count)
+            screen = arguments[++at];
+        else if (!strcmp(arguments[at], "--system"))
+            options.system = true;
+        else if (!strcmp(arguments[at], "--win32k"))
+            options.win32k = true;
         else if (!strcmp(arguments[at], "--limit") && at + 1 < count)
             options.limit = strtoull(arguments[++at], nullptr, 0);
     if (count - at < 2)
     {
-        fprintf(stderr, "nt-run [--trace] [--limit calls] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
+        fprintf(stderr, "nt-run [--trace] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
         return 125;
     }
     options.drive_c = arguments[at];
@@ -32,6 +39,8 @@ int main(int count, char **arguments)
     const auto start = std::chrono::steady_clock::now();
     Nt::Kernel kernel(options);
     const bool good = kernel.Run();
+    if (screen && !kernel.SaveScreen(screen))
+        puts("| nothing was ever shown on the screen");
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     for (const auto &[name, times] : kernel.Missing())
         fprintf(stderr, "| missing: %s, asked %llu times\n", name.c_str(), times);

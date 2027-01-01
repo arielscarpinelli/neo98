@@ -13,6 +13,7 @@ namespace Nt
 using X86::Reg;
 static constexpr unsigned SharedData = 0x7ffe0000, FirstTeb = 0x7ffde000, PebAddress = 0x7ffdf000, Gdt = 0x80038000;
 static constexpr unsigned TebSelector = 0x3b, DataSelector = 0x23, CodeSelector = 0x1b;
+static constexpr unsigned SharedAlias = 0xffdf0000, Kpcr = 0xffdff000, KpcrSelector = 0x30;
 static constexpr unsigned ContextBytes = 0x2cc, ContextFull = 0x10007;
 static constexpr int Slice = 50000;    // blocks
 
@@ -40,13 +41,29 @@ static std::string Format(const char *format, ...)
 Kernel::Kernel(Options given) : options(std::move(given)) {}
 Kernel::~Kernel()
 {
-    handles.clear();
+    held.clear();
+    raw.clear();
+    system_handles.clear();
+    for (auto &process : processes)
+        process->handles.clear();
     for (auto &thread : threads)
         if (thread->registers)
-            cpu->FreeContext(thread->registers);
+            thread->process->cpu->FreeContext(thread->registers);
     threads.clear();
+    first.reset();
+    processes.clear();
+}
+Process::~Process()
+{
+    if (system && cpu)
+        system->Detach(*cpu);
     delete cpu;
-    memory.reset();
+}
+void Kernel::Enter(Process *process)
+{
+    now = process;
+    cpu = process ? process->cpu : nullptr;
+    memory = process ? process->memory.get() : nullptr;
 }
 void Kernel::Fail(const std::string &text)
 {
@@ -70,7 +87,7 @@ bool Kernel::OnFault(X86::Cpu &, unsigned kind, unsigned address, unsigned, void
 void Kernel::OnBudget(X86::Cpu &cpu, unsigned address, void *context)
 {
     auto &kernel = *static_cast<Kernel *>(context);
-    if (!kernel.counted)
+    if (!kernel.now->counted)
         return OnBlock(cpu, address, context);
     kernel.slice_over = true;
     cpu.Stop();
@@ -96,14 +113,14 @@ bool Kernel::LoadSystem()
     ntdll = exists ? Image::Parse(ReadAll(path), "\\WINDOWS\\system32\\ntdll.dll") : nullptr;
     if (!ntdll)
         return Fail("C:\\WINDOWS\\system32\\ntdll.dll is missing or no i386 image"), false;
-    if (!Good(ntdll->Map(*memory, ntdll_base)))
-        return Fail("NTDLL cannot be mapped"), false;
+    ntdll_base = ntdll->base;
     unsigned fast_return = 0;
     for (const auto &[name, rva] : ntdll->Exports())
     {
         const unsigned address = ntdll_base + rva;
         if (name == "KiUserApcDispatcher") apc_entry = address;
         else if (name == "KiUserExceptionDispatcher") exception_entry = address;
+        else if (name == "KiUserCallbackDispatcher") callback_entry = address;
         else if (name == "LdrInitializeThunk") thunk_entry = address;
         else if (name == "KiFastSystemCallRet") fast_return = address;
         else if (name == "KiIntSystemCall")
@@ -140,6 +157,8 @@ void Kernel::RefreshSharedData()
     // milliseconds, shifted by 24 bits.
     const unsigned ticks = unsigned(now / 156250);
     memcpy(shared_data->bytes, &ticks, 4);
+    if (tick_count)
+        system->Put(tick_count, ticks);
 }
 // Builds a block of strings that points into itself.
 struct Block
@@ -165,7 +184,7 @@ unsigned Kernel::NewPeb(const Image &image)
         return 0;
     Block peb{address, std::vector<unsigned char>(0x210)};
     peb.Put(0x04, 0xffffffff);                // Mutant
-    peb.Put(0x08, program_base);
+    peb.Put(0x08, now->program_base);
     // Code pages and the table of capital letters, each a file in SYSTEM32.
     unsigned offset = 0x58;
     for (const char16_t *name : {u"c_1252.nls", u"c_437.nls", u"l_intl.nls"})
@@ -174,7 +193,7 @@ unsigned Kernel::NewPeb(const Image &image)
         const auto path = HostPath(std::u16string(u"\\SystemRoot\\system32\\") + name, exists, parent);
         const auto bytes = exists ? ReadAll(path) : std::vector<unsigned char>();
         unsigned at = 0;
-        if (bytes.empty() || !Good(memory->Map(at, unsigned(bytes.size()), Page::ReadOnly, Mem::Mapped, nullptr, "")))
+        if (bytes.empty() || !Good(memory->Map(at, unsigned(bytes.size()), Page::ReadOnly, Mem::Mapped, nullptr, "", 0, true)))
             return 0;
         cpu->Write(at, bytes.data(), unsigned(bytes.size()));
         peb.Put(offset, at);
@@ -197,6 +216,12 @@ unsigned Kernel::NewPeb(const Image &image)
     peb.Put(0xb4, image.subsystem);
     peb.Put(0xb8, image.major);
     peb.Put(0xbc, image.minor);
+    if (now->parent)
+    {
+        // The creator writes the parameters.
+        memory->Write(address, peb.bytes.data(), unsigned(peb.bytes.size()));
+        return address;
+    }
     // RTL_USER_PROCESS_PARAMETERS, normalized, and the environment.
     unsigned parameters = 0, bytes = 0x4000;
     if (!Good(memory->Allocate(parameters, bytes, Mem::Reserve | Mem::Commit, Page::ReadWrite)))
@@ -207,9 +232,9 @@ unsigned Kernel::NewPeb(const Image &image)
     block.Put(0x26, 520, 2);                  // the current directory is changed in place
     block.bytes.resize(block.bytes.size() + 520);
     block.String(0x30, u"C:\\WINDOWS\\system32;C:\\WINDOWS");
-    block.String(0x38, Wide(options.image));
-    block.String(0x40, Wide(options.command_line));
-    block.String(0x70, Wide(options.image));
+    block.String(0x38, Wide(now->image));
+    block.String(0x40, Wide(now->command_line));
+    block.String(0x70, Wide(now->image));
     block.String(0x78, u"WinSta0\\Default");
     block.Put(0x00, 0x1000);
     block.Put(0x04, unsigned(block.bytes.size()));
@@ -229,16 +254,9 @@ unsigned Kernel::NewPeb(const Image &image)
 }
 bool Kernel::Start()
 {
-    if (X86::CreateCpu(X86::ProcessCpuBackend(), cpu, "NeoXP"))
-        return Fail("No x86 processor"), false;
-    memory = std::make_unique<AddressSpace>(*cpu);
-    cpu->SetInterruptHook(OnInterrupt, this);
-    cpu->SetFaultHook(OnFault, this);
-    counted = true;
-    cpu->SetBudgetHook(OnBudget, this, counted);
-    // The shared data, which only the kernel writes.
+    system = std::make_unique<SystemSpace>();
     shared_data = std::make_shared<HostMemory>(0x1000);
-    if (!shared_data->bytes || !memory->Place(SharedData, 0x1000, Page::ReadOnly, shared_data))
+    if (!shared_data->bytes)
         return Fail("The shared data cannot be mapped"), false;
     unsigned char *shared = shared_data->bytes;
     const unsigned multiplier = 0x0fa00000, machine = 0x014c014c, workstation = 1, major = 5, minor = 1;
@@ -251,60 +269,112 @@ bool Kernel::Start()
     memcpy(shared + 0x270, &minor, 4);
     for (unsigned feature : {2u, 3u, 6u, 8u, 10u})    // CMPXCHG8B, MMX, SSE, RDTSC, SSE2
         shared[0x274 + feature] = 1;
+    // Drivers read it at its address in the system half.
+    system->Map(SharedAlias, 0x1000, shared_data, X86::Prot::Read | X86::Prot::Write);
     RefreshSharedData();
-    cpu->Map(Gdt, 0x1000, X86::Prot::Read | X86::Prot::Write);
+    StartRegistry();
+    MakeNames();
+    if (!LoadSystem() || ((options.win32k || options.system) && !StartSystem()))
+        return false;
+    first = NewProcess();
+    if (!first)
+        return false;
+    first->image = options.image;
+    first->command_line = options.command_line;
+    return StartProgram(first);
+}
+std::shared_ptr<Process> Kernel::NewProcess()
+{
+    auto process = std::make_shared<Process>();
+    if (X86::CreateCpu(X86::ProcessCpuBackend(), process->cpu, "NeoXP"))
+        return Fail("No x86 processor"), nullptr;
+    X86::Cpu &made = *process->cpu;
+    process->memory = std::make_unique<AddressSpace>(made);
+    process->memory->system = process->system = system.get();
+    process->id = next_id += 4;
+    process->cookie = unsigned(SystemTime()) * 2654435761u | 1;
+    made.SetInterruptHook(OnInterrupt, this);
+    made.SetFaultHook(OnFault, this);
+    process->counted = true;
+    made.SetBudgetHook(OnBudget, this, process->counted);
+    // The shared data, which only the kernel writes.
+    if (!process->memory->Place(SharedData, 0x1000, Page::ReadOnly, shared_data))
+        return Fail("The shared data cannot be mapped"), nullptr;
+    made.Map(Gdt, 0x1000, X86::Prot::Read | X86::Prot::Write);
     auto segment = [](unsigned long long base, unsigned long long access) {
         return 0x00cf00000000ffffull | access << 40 | (base & 0xffffff) << 16 | (base >> 24) << 56;
     };
-    const unsigned long long table[] = {0, segment(0, 0x9a), segment(0, 0x92), segment(0, 0xfa), segment(0, 0xf2), 0, 0,
-                                        segment(0, 0xf2)};
-    cpu->Write(Gdt, table, sizeof table);
+    const unsigned long long table[] = {0, segment(0, 0x9a), segment(0, 0x92), segment(0, 0xfa), segment(0, 0xf2), 0,
+                                        segment(Kpcr, 0x92), segment(0, 0xf2)};
+    made.Write(Gdt, table, sizeof table);
     X86::DescriptorTable gdt;
     gdt.base = Gdt;
     gdt.limit = sizeof table - 1;
-    cpu->SetWide(Reg::Gdtr, &gdt);
-    Set(Reg::Cr0, 1);
+    made.SetWide(Reg::Gdtr, &gdt);
+    made.Set(Reg::Cr0, 1);
     // One privilege level for everything: the edge is guarded by the kernel.
-    Set(Reg::Cs, 8);
-    Set(Reg::Ss, 0x10);
+    made.Set(Reg::Cs, 8);
+    made.Set(Reg::Ss, 0x10);
     for (int reg : {Reg::Ds, Reg::Es})
-        Set(reg, DataSelector);
-    Set(Reg::Fpcw, 0x27f);
-    Set(Reg::Fptag, 0xffff);
-    Set(Reg::Mxcsr, 0x1f80);
-    StartRegistry();
-    if (!LoadSystem())
-        return false;
-    bool exists = false, parent = false;
-    const auto path = HostPath(u"\\??\\" + Wide(options.image), exists, parent);
-    program = exists ? Image::Parse(ReadAll(path), options.image.substr(2)) : nullptr;
-    if (!program)
-        return Fail(options.image + " is missing or no i386 program"), false;
-    if (!Good(program->Map(*memory, program_base)))
+        made.Set(reg, DataSelector);
+    made.Set(Reg::Fpcw, 0x27f);
+    made.Set(Reg::Fptag, 0xffff);
+    made.Set(Reg::Mxcsr, 0x1f80);
+    system->Attach(made);
+    processes.push_back(process);
+    return process;
+}
+bool Kernel::LoadProgram(Process &process)
+{
+    // NTDLL, the program and the PEB; the first thread comes later.
+    Process *before = now;
+    Enter(&process);
+    struct Back { Kernel &kernel; Process *process; ~Back() { kernel.Enter(process); } } back{*this, before};
+    unsigned at = 0;
+    if (!Good(ntdll->Map(*memory, at)) || at != ntdll_base)
+        return Fail("NTDLL cannot be mapped"), false;
+    const Image &program = *process.program;
+    if (!Good(program.Map(*memory, process.program_base)))
         return Fail("The program cannot be mapped"), false;
-    struct ProcessObject : Object { ProcessObject() : Object(Kind::Process) {} bool Signaled(const Thread &) const override { return false; } };
-    process = std::make_shared<ProcessObject>();
-    cookie = unsigned(SystemTime()) * 2654435761u | 1;
-    if (!(peb = NewPeb(*program)))
+    if (!(process.peb = NewPeb(program)))
         return Fail("No process environment block: is a code page file missing in SYSTEM32?"), false;
+    return true;
+}
+bool Kernel::StartProgram(const std::shared_ptr<Process> &process)
+{
+    Process *before = now;
+    Enter(process.get());
+    struct Back { Kernel &kernel; Process *process; ~Back() { kernel.Enter(process); } } back{*this, before};
+    bool exists = false, parent = false;
+    const auto path = HostPath(u"\\??\\" + Wide(process->image), exists, parent);
+    process->program = exists ? Image::Parse(ReadAll(path), process->image.substr(2)) : nullptr;
+    if (!process->program)
+        return Fail(process->image + " is missing or no i386 program"), false;
+    if (!LoadProgram(*process))
+        return false;
+    const Image &program = *process->program;
     // The stack: reserved whole, its end committed, a guard page below.
-    unsigned allocation = 0, size = std::max(program->stack_reserve, 0x40000u);
+    unsigned allocation = 0, size = std::max(program.stack_reserve, 0x40000u);
     memory->Allocate(allocation, size, Mem::Reserve, Page::ReadWrite);
     const unsigned base = allocation + size;
-    unsigned commit = std::min(std::max((program->stack_commit + 0xfff) & ~0xfffu, 0x4000u), size - 0x3000);
+    unsigned commit = std::min(std::max((program.stack_commit + 0xfff) & ~0xfffu, 0x4000u), size - 0x3000);
     unsigned limit = base - commit;
     memory->Allocate(limit, commit, Mem::Commit, Page::ReadWrite);
     unsigned guard = limit - 0x1000, guard_size = 0x1000;
     memory->Allocate(guard, guard_size, Mem::Commit, Page::ReadWrite | Page::Guard);
     // A native program gets the PEB as the argument of its entry.
-    const unsigned frame[2] = {0, peb};
+    const unsigned frame[2] = {0, process->peb};
     memory->Write(base - 8, frame, sizeof frame);
-    return NewThread(program_base + program->entry, base - 8, base, limit, allocation, 0, 0) != nullptr;
+    return NewThread(*process, process->program_base + program.entry, base - 8, base, limit, allocation, 0, 0) != nullptr;
 }
-std::shared_ptr<Thread> Kernel::NewThread(unsigned eip, unsigned esp, unsigned stack_base, unsigned stack_limit,
+std::shared_ptr<Thread> Kernel::NewThread(Process &owner, unsigned eip, unsigned esp, unsigned stack_base, unsigned stack_limit,
                                           unsigned stack_allocation, unsigned eax, unsigned ebx)
 {
+    Process *before = now;
+    Enter(&owner);
+    struct Back { Kernel &kernel; Process *process; ~Back() { kernel.Enter(process); } } back{*this, before};
     auto thread = std::make_shared<Thread>();
+    thread->process = &owner;
     unsigned teb = FirstTeb;
     while (memory->Find(teb))
         teb -= 0x1000;
@@ -319,9 +389,9 @@ std::shared_ptr<Thread> Kernel::NewThread(unsigned eip, unsigned esp, unsigned s
     put(0x04, stack_base);
     put(0x08, stack_limit);
     put(0x18, teb);
-    put(0x20, 0x100);               // process and thread
+    put(0x20, owner.id);            // process and thread
     put(0x24, thread->id);
-    put(0x30, peb);
+    put(0x30, owner.peb);
     put(0xc4, 0x409);
     put(0xbfa, 522, 2);             // StaticUnicodeString
     put(0xbfc, teb + 0xc00);
@@ -406,21 +476,38 @@ void Kernel::SwitchTo(Thread &thread)
     if (current == &thread)
         return;
     if (current && current->state != Thread::State::Ended)
+    {
         cpu->Save(current->registers);
+        if (current->in_kernel)
+            current->exceptions = system->Get<unsigned>(Kpcr);
+    }
+    Enter(thread.Space());
     cpu->Restore(thread.registers);
     current = &thread;
-    // FS is one descriptor whose base is the block of the thread that runs.
+    SetThreadBlock(thread);
+}
+void Kernel::SetThreadBlock(Thread &thread)
+{
+    // FS: the block of the thread in user mode, the processor control region
+    // in the kernel, each a descriptor of the table.
     const unsigned long long base = thread.teb;
     const unsigned long long descriptor = 0x00cff2000000ffffull | (base & 0xffffff) << 16 | (base >> 24) << 56;
     cpu->Write(Gdt + (TebSelector & ~7u), &descriptor, 8);
-    Set(Reg::Fs, TebSelector);
+    Set(Reg::Fs, thread.in_kernel ? KpcrSelector : TebSelector);
+    if (!thread.kernel_top)
+        return;
+    system->Put(Kpcr, thread.exceptions);
+    system->Put(Kpcr + 0x04, thread.kernel_top);
+    system->Put(Kpcr + 0x08, thread.kernel_stack);
+    system->Put(Kpcr + 0x18, thread.teb);
+    system->Put(Kpcr + 0x124, thread.body);
 }
 void Kernel::EndThread(Thread &thread, unsigned status)
 {
     thread.state = Thread::State::Ended;
     thread.exit_status = status;
     thread.wait.clear();
-    for (auto &[handle, entry] : handles)
+    for (auto &[handle, entry] : thread.process->handles)
         if (entry.object->kind == Kind::Mutant)
         {
             auto &mutant = static_cast<Mutant &>(*entry.object);
@@ -431,6 +518,27 @@ void Kernel::EndThread(Thread &thread, unsigned status)
                 mutant.abandoned = true;
             }
         }
+    bool alive = false;
+    for (const auto &one : threads)
+        alive = alive || (one->process == thread.process && one->state != Thread::State::Ended);
+    if (!alive && thread.process->id != 4)    // the system itself stays
+        EndProcess(*thread.process, status);
+    Wake();
+}
+void Kernel::EndProcess(Process &process, unsigned status)
+{
+    if (process.done)
+        return;
+    process.done = true;
+    process.exit_status = status;
+    for (const auto &thread : threads)
+        if (thread->process == &process && thread->state != Thread::State::Ended)
+            EndThread(*thread, status);
+    if (&process == first.get())
+    {
+        exit_status = status;
+        ended = true;
+    }
     Wake();
 }
 bool Kernel::Raise(Thread &thread, const Record &record, unsigned context)
@@ -493,6 +601,14 @@ void Kernel::Trap(Thread &thread, unsigned error)
 {
     Record record = {};
     record.address = Get(Reg::Eip);
+    memory->kernel = true;
+    if (interrupt == 0x2c)
+    {
+        // The engines stand on the instruction or behind it.
+        const unsigned at = gates.contains(record.address) ? record.address : record.address - 2;
+        if (gates.contains(at))
+            return PassGate(thread, at);
+    }
     if (interrupt == 0x2d)
     {
         // The debug service of DbgPrint: EAX 1, text and length in ECX and
@@ -554,15 +670,27 @@ void Kernel::Trap(Thread &thread, unsigned error)
         record.information[1] = 0xffffffff;
     }
     else if (error == X86::CpuError::Exception)
+    {
         record.code = PrivilegedInstruction;
+        // Nothing interrupts this processor: CLI and STI have no effect.
+        const auto code = system->Get<unsigned char>(record.address);
+        if (thread.in_kernel && (code == 0xfa || code == 0xfb))
+            return Set(Reg::Eip, record.address + 1);
+    }
     else
         return Fail(Format("The processor stopped with error %u (%s) at %08x", error, X86::CpuErrorText(error), record.address));
-    Raise(thread, record);
+    if (thread.in_kernel)
+        RaiseKernel(thread, record);
+    else
+        Raise(thread, record);
 }
 void Kernel::Call(Thread &thread)
 {
     ++calls;
     const unsigned number = Get(Reg::Eax), arguments = Get(Reg::Edx);
+    memory->kernel = thread.in_kernel;
+    if (number & 0x1000 && service_table)
+        return CallDriverService(thread, number & 0xfff, arguments);
     auto found = services.find(number);
     if (found == services.end())
     {
@@ -587,6 +715,16 @@ void Kernel::Call(Thread &thread)
         std::string line = Format("[%03x] %s(", thread.id, entry.name.c_str());
         for (unsigned i = 0; i < entry.words && i < 20; ++i)
             line += Format(i ? ", %x" : "%x", a[i]);
+        // The name of what it asks for, where the attributes stand third.
+        static const char *const named[] = {"NtOpenKey", "NtCreateKey", "NtOpenFile", "NtCreateFile", "NtOpenSection", "NtOpenEvent",
+                                            "NtOpenDirectoryObject", "NtCreateDirectoryObject", "NtOpenSymbolicLinkObject", "NtCreateEvent"};
+        unsigned fields[3];
+        std::u16string text;
+        if (std::find(std::begin(named), std::end(named), entry.name) != std::end(named) && memory->Get(a[2], fields) && fields[2] &&
+            ReadString(fields[2], text))
+            line += " \"" + std::string(text.begin(), text.end()) + "\"";
+        else if (entry.name == "NtQueryValueKey" && ReadString(a[1], text))
+            line += " \"" + std::string(text.begin(), text.end()) + "\"";
         Log(line + (no_result ? ")" : thread.state == Thread::State::Waiting ? ") waits" : Format(") = %08x", status)));
     }
     if (!no_result && thread.state == Thread::State::Ready)
@@ -615,8 +753,19 @@ void Kernel::Schedule()
                 next = std::min(next, thread.deadline);
             }
         }
+        if (!timers.empty())
+        {
+            sleeping = true;
+            next = std::min(next, RunTimers());
+        }
         if (!sleeping)
-            return Fail("Every thread waits for something that never comes");
+        {
+            std::string text = "Every thread waits for something that never comes:";
+            for (const auto &thread : threads)
+                if (thread->state == Thread::State::Waiting)
+                    text += Format(" [%03x/%03x]", thread->process->id, thread->id);
+            return Fail(text);
+        }
         const auto now = InterruptTime();
         if (next > now)
             std::this_thread::sleep_for(std::chrono::nanoseconds((next - now) * 100));
@@ -634,8 +783,18 @@ bool Kernel::Run()
         if (ended)
             break;
         next = false;
+        memory->kernel = true;
         if (current->has_result)
-            Set(Reg::Eax, current->result);
+        {
+            unsigned status = current->result;
+            if (const auto rest = std::move(current->resume))
+            {
+                current->resume = nullptr;
+                memory->kernel = true;
+                status = rest(status);
+            }
+            Set(Reg::Eax, status);
+        }
         if (current->has_apc)
             DeliverApc(*current);
         current->has_result = current->has_apc = false;
@@ -643,7 +802,7 @@ bool Kernel::Run()
         interrupt = -1;
         faulted = slice_over = false;
         blocks = Slice;
-        if (counted)
+        if (now->counted)
             cpu->Budget(Slice);
         const unsigned error = cpu->Run(Get(Reg::Eip), 0);
         if (interrupt == 0x2e)

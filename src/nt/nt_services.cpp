@@ -18,20 +18,40 @@ Kernel::Service Kernel::Body(std::string_view name)
 // ------------------------------------------------------------------ handles
 unsigned Kernel::NewHandle(ObjectRef object, unsigned access)
 {
-    const unsigned handle = next_handle;
-    next_handle += 4;
-    handles[handle] = {std::move(object), access};
+    if (kernel_handle)
+    {
+        // OBJ_KERNEL_HANDLE: good in every process, for the kernel only.
+        const unsigned handle = next_system_handle;
+        next_system_handle += 4;
+        kernel_handle = false;
+        system_handles[handle] = {std::move(object), access};
+        return handle;
+    }
+    const unsigned handle = now->next_handle;
+    now->next_handle += 4;
+    now->handles[handle] = {std::move(object), access};
     return handle;
 }
 Handle *Kernel::FindHandle(unsigned handle)
 {
-    auto found = handles.find(handle & ~3u);
-    return found == handles.end() ? nullptr : &found->second;
+    auto &table = handle >> 31 && memory->kernel ? system_handles : now->handles;
+    auto found = table.find(handle & ~3u);
+    return found == table.end() ? nullptr : &found->second;
+}
+bool Kernel::CloseHandle(unsigned handle)
+{
+    auto &table = handle >> 31 && memory->kernel ? system_handles : now->handles;
+    return table.erase(handle & ~3u);
 }
 ObjectRef Kernel::Referenced(Thread &thread, unsigned handle)
 {
     if (handle == CurrentProcess)
-        return process;
+    {
+        for (auto &one : processes)
+            if (one.get() == now)
+                return one;
+        return nullptr;
+    }
     if (handle == CurrentThread)
     {
         for (auto &one : threads)
@@ -55,12 +75,14 @@ unsigned Kernel::ReadName(unsigned attributes, std::u16string &name)
 {
     unsigned fields[4];    // Length, RootDirectory, ObjectName, Attributes
     name.clear();
+    kernel_handle = false;
     if (!attributes)
         return Success;
     if (!memory->Get(attributes, fields))
         return AccessViolation;
     if (fields[0] != 24)
         return InvalidParameter;
+    kernel_handle = memory->kernel && (fields[3] & 0x200);
     if (fields[2] && !ReadString(fields[2], name))
         return AccessViolation;
     if (fields[1] && !name.empty())
@@ -72,104 +94,106 @@ unsigned Kernel::ReadName(unsigned attributes, std::u16string &name)
     }
     return Success;
 }
-template <typename T>
-unsigned Kernel::Create(unsigned out, unsigned attributes, unsigned access, std::shared_ptr<T> made)
-{
-    std::u16string name;
-    unsigned status = ReadName(attributes, name), flags = 0, probe = 0;
-    if (status)
-        return status;
-    if (!memory->Get(out, probe))
-        return AccessViolation;
-    if (attributes)
-        memory->Get(attributes + 12, flags);
-    ObjectRef object = made;
-    if (!name.empty())
-    {
-        if (auto existing = names[name].lock())
-        {
-            if (!(flags & 0x80))    // OBJ_OPENIF
-                return ObjectNameCollision;
-            if (existing->kind != made->kind)
-                return ObjectTypeMismatch;
-            object = existing;
-            status = ObjectNameExists;
-        }
-        else
-        {
-            made->name = name;
-            names[name] = made;
-        }
-    }
-    memory->Put(out, NewHandle(object, access));
-    return status;
-}
 unsigned Kernel::Open(unsigned out, unsigned attributes, unsigned access, Kind kind)
 {
     std::u16string name;
     if (const unsigned status = ReadName(attributes, name))
         return status;
-    auto found = names.find(name);
-    const auto object = found == names.end() ? nullptr : found->second.lock();
+    const auto object = Named(name, kind != Kind::Link);
     if (!object)
         return ObjectNameNotFound;
     if (object->kind != kind)
         return ObjectTypeMismatch;
     return memory->Put(out, NewHandle(object, access)) ? Success : AccessViolation;
 }
-unsigned Kernel::NtClose(Thread &, const unsigned *a) { return handles.erase(a[0] & ~3u) ? Success : InvalidHandle; }
+unsigned Kernel::NtClose(Thread &, const unsigned *a) { return CloseHandle(a[0]) ? Success : InvalidHandle; }
 unsigned Kernel::NtDuplicateObject(Thread &thread, const unsigned *a)
 {
     // (source process, source, target process, out, access, attributes, options)
-    const auto object = Referenced(thread, a[1]);
+    unsigned status;
+    Process *const from = Target(thread, a[0], status);
+    if (!from)
+        return status;
+    const auto found = from->handles.find(a[1] & ~3u);
+    const auto source = a[1] >> 30 != 3 && found != from->handles.end() ? &found->second : nullptr;
+    const auto object = source ? source->object : a[1] >> 30 == 3 || memory->kernel ? Referenced(thread, a[1]) : nullptr;
     if (!object)
         return InvalidHandle;
-    Handle *source = FindHandle(a[1]);
     const unsigned access = a[6] & 2 ? source ? source->access : 0x1f0fff : a[4];
-    if (a[3] && !memory->Put(a[3], NewHandle(object, access)))
-        return AccessViolation;
-    if (a[6] & 1)
-        handles.erase(a[1] & ~3u);
+    if (a[3])
+    {
+        Process *const to = Target(thread, a[2], status);
+        if (!to)
+            return status;
+        Process *const before = now;
+        const bool inherit = a[6] & 4 ? source && source->inherit : a[5] & 2;
+        kernel_handle = memory->kernel && a[5] & 0x200;
+        Enter(to);
+        const unsigned made = NewHandle(object, access);
+        if (const auto entry = to->handles.find(made); entry != to->handles.end())
+            entry->second.inherit = inherit;
+        Enter(before);
+        if (!memory->Put(a[3], made))
+            return AccessViolation;
+    }
+    if (a[6] & 1 && source)
+        from->handles.erase(a[1] & ~3u);
     return Success;
 }
 // ------------------------------------------------------------------- memory
-unsigned Kernel::NtAllocateVirtualMemory(Thread &, const unsigned *a)
+unsigned Kernel::NtAllocateVirtualMemory(Thread &thread, const unsigned *a)
 {
+    unsigned status;
+    Process *const target = Target(thread, a[0], status);
+    if (!target)
+        return status;
     unsigned base, size;
     if (!memory->Get(a[1], base) || !memory->Get(a[3], size))
         return AccessViolation;
-    const unsigned status = memory->Allocate(base, size, a[4], a[5]);
+    status = target->memory->Allocate(base, size, a[4], a[5]);
     if (Good(status))
         memory->Put(a[1], base), memory->Put(a[3], size);
     return status;
 }
-unsigned Kernel::NtFreeVirtualMemory(Thread &, const unsigned *a)
+unsigned Kernel::NtFreeVirtualMemory(Thread &thread, const unsigned *a)
 {
+    unsigned status;
+    Process *const target = Target(thread, a[0], status);
+    if (!target)
+        return status;
     unsigned base, size;
     if (!memory->Get(a[1], base) || !memory->Get(a[2], size))
         return AccessViolation;
-    const unsigned status = memory->Free(base, size, a[3]);
+    status = target->memory->Free(base, size, a[3]);
     if (Good(status))
         memory->Put(a[1], base), memory->Put(a[2], size);
     return status;
 }
-unsigned Kernel::NtProtectVirtualMemory(Thread &, const unsigned *a)
+unsigned Kernel::NtProtectVirtualMemory(Thread &thread, const unsigned *a)
 {
+    unsigned status;
+    Process *const target = Target(thread, a[0], status);
+    if (!target)
+        return status;
     unsigned base, size, old = 0;
     if (!memory->Get(a[1], base) || !memory->Get(a[2], size))
         return AccessViolation;
-    const unsigned status = memory->Protect(base, size, a[3], old);
+    status = target->memory->Protect(base, size, a[3], old);
     if (Good(status))
         memory->Put(a[1], base), memory->Put(a[2], size), memory->Put(a[4], old);
     return status;
 }
-unsigned Kernel::NtQueryVirtualMemory(Thread &, const unsigned *a)
+unsigned Kernel::NtQueryVirtualMemory(Thread &thread, const unsigned *a)
 {
+    unsigned status;
+    Process *const target = Target(thread, a[0], status);
+    if (!target)
+        return status;
     // (process, address, class, buffer, bytes, returned)
     const unsigned address = a[1] & ~0xfffu;
     if (address > AddressSpace::Highest)
         return InvalidParameter;
-    const Region *region = memory->Find(address);
+    const Region *region = target->memory->Find(address);
     if (a[2] == 2)
     {
         if (!region || region->file.empty())
@@ -203,34 +227,36 @@ unsigned Kernel::NtQueryVirtualMemory(Thread &, const unsigned *a)
     }
     else
     {
-        const auto next = memory->Regions().upper_bound(address);
-        out[3] = (next == memory->Regions().end() ? AddressSpace::Highest + 1 : next->first) - address;
+        const auto next = target->memory->Regions().upper_bound(address);
+        out[3] = (next == target->memory->Regions().end() ? AddressSpace::Highest + 1 : next->first) - address;
     }
     if (a[5])
         memory->Put(a[5], 28u);
     return memory->Put(a[3], out) ? Success : AccessViolation;
 }
-unsigned Kernel::CopyMemory(const unsigned *a, bool write)
+Process *Kernel::Target(Thread &thread, unsigned handle, unsigned &status)
+{
+    const auto object = Referenced(thread, handle);
+    status = !object ? InvalidHandle : object->kind != Kind::Process ? ObjectTypeMismatch : Success;
+    return status ? nullptr : static_cast<Process *>(object.get());
+}
+unsigned Kernel::CopyMemory(Thread &thread, const unsigned *a, bool write)
 {
     // (process, address there, buffer here, bytes, returned)
+    unsigned status;
+    Process *const target = Target(thread, a[0], status);
+    if (!target)
+        return status;
     std::vector<unsigned char> bytes(std::min(a[3], 0x7fff0000u));
-    const unsigned from = write ? a[2] : a[1], to = write ? a[1] : a[2];
-    if (!memory->Read(from, bytes.data(), unsigned(bytes.size())))
+    AddressSpace &from = write ? *memory : *target->memory, &to = write ? *target->memory : *memory;
+    if (!from.Read(write ? a[2] : a[1], bytes.data(), unsigned(bytes.size())))
         return write ? AccessViolation : 0x8000000d;    // STATUS_PARTIAL_COPY
-    if (!memory->Write(to, bytes.data(), unsigned(bytes.size())))
+    if (!to.Write(write ? a[1] : a[2], bytes.data(), unsigned(bytes.size())))
         return AccessViolation;
     return !a[4] || memory->Put(a[4], unsigned(bytes.size())) ? Success : AccessViolation;
 }
-unsigned Kernel::NtReadVirtualMemory(Thread &thread, const unsigned *a)
-{
-    const auto object = Referenced(thread, a[0]);
-    return object == process ? CopyMemory(a, false) : InvalidHandle;
-}
-unsigned Kernel::NtWriteVirtualMemory(Thread &thread, const unsigned *a)
-{
-    const auto object = Referenced(thread, a[0]);
-    return object == process ? CopyMemory(a, true) : InvalidHandle;
-}
+unsigned Kernel::NtReadVirtualMemory(Thread &thread, const unsigned *a) { return CopyMemory(thread, a, false); }
+unsigned Kernel::NtWriteVirtualMemory(Thread &thread, const unsigned *a) { return CopyMemory(thread, a, true); }
 unsigned Kernel::NtFlushInstructionCache(Thread &, const unsigned *a)
 {
     if (!a[1])
@@ -323,19 +349,22 @@ unsigned Kernel::NtQuerySection(Thread &, const unsigned *a)
         memory->Put(a[4], bytes);
     return memory->Write(a[2], out, bytes) ? Success : AccessViolation;
 }
-unsigned Kernel::NtMapViewOfSection(Thread &, const unsigned *a)
+unsigned Kernel::NtMapViewOfSection(Thread &thread, const unsigned *a)
 {
     // (section, process, base, zero bits, commit, offset, size, inherit, type, protection)
     unsigned status, base, size;
     const auto section = Get<Section>(a[0], Kind::Section, status);
     if (!section)
         return status;
+    Process *const target = Target(thread, a[1], status);
+    if (!target)
+        return status;
     unsigned long long offset = 0;
     if (!memory->Get(a[2], base) || !memory->Get(a[6], size) || (a[5] && !memory->Get(a[5], offset)))
         return AccessViolation;
     if (section->image)
     {
-        status = section->image->Map(*memory, base);
+        status = section->image->Map(*target->memory, base);
         size = section->image->size;
     }
     else
@@ -350,19 +379,26 @@ unsigned Kernel::NtMapViewOfSection(Thread &, const unsigned *a)
         if (size > section->memory->size - offset)
             return 0xc000001f;
         size = (size + 0xfff) & ~0xfffu;
-        status = memory->Map(base, size, a[9], Mem::Mapped, section->memory, section->file, unsigned(offset));
+        status = target->memory->Map(base, size, a[9], Mem::Mapped, section->memory, section->file, unsigned(offset));
     }
     if (Good(status))
         memory->Put(a[2], base), memory->Put(a[6], size);
     return status;
 }
-unsigned Kernel::NtUnmapViewOfSection(Thread &, const unsigned *a) { return memory->Unmap(a[1]); }
+unsigned Kernel::NtUnmapViewOfSection(Thread &thread, const unsigned *a)
+{
+    unsigned status;
+    Process *const target = Target(thread, a[0], status);
+    if (!target)
+        return status;
+    return target->memory->Unmap(a[1]);
+}
 // -------------------------------------------------------- objects and waits
 unsigned Kernel::NtCreateEvent(Thread &, const unsigned *a)
 {
     auto event = std::make_shared<Event>();
     event->manual = a[3] == 0;    // NotificationEvent
-    event->set = a[4] & 0xff;
+    event->Set(a[4] & 0xff);
     return Create(a[0], a[2], a[1], event);
 }
 unsigned Kernel::NtOpenEvent(Thread &, const unsigned *a) { return Open(a[0], a[2], a[1], Kind::Event); }
@@ -372,9 +408,9 @@ unsigned Kernel::NtSetEvent(Thread &, const unsigned *a)
     const auto event = Get<Event>(a[0], Kind::Event, status);
     if (!event)
         return status;
-    if (a[1] && !memory->Put(a[1], unsigned(event->set)))
+    if (a[1] && !memory->Put(a[1], unsigned(event->IsSet())))
         return AccessViolation;
-    event->set = true;
+    event->Set(true);
     Wake();
     return Success;
 }
@@ -390,9 +426,9 @@ unsigned Kernel::NtResetEvent(Thread &, const unsigned *a)
     const auto event = Get<Event>(a[0], Kind::Event, status);
     if (!event)
         return status;
-    if (a[1] && !memory->Put(a[1], unsigned(event->set)))
+    if (a[1] && !memory->Put(a[1], unsigned(event->IsSet())))
         return AccessViolation;
-    event->set = false;
+    event->Set(false);
     return Success;
 }
 unsigned Kernel::NtClearEvent(Thread &thread, const unsigned *a)
@@ -410,7 +446,7 @@ unsigned Kernel::NtQueryEvent(Thread &, const unsigned *a)
         return InvalidInfoClass;
     if (a[3] != 8)
         return InfoLengthMismatch;
-    const unsigned out[2] = {event->manual ? 0u : 1u, event->set};
+    const unsigned out[2] = {event->manual ? 0u : 1u, event->IsSet()};
     if (a[4])
         memory->Put(a[4], 8u);
     return memory->Put(a[2], out) ? Success : AccessViolation;
@@ -551,6 +587,8 @@ unsigned Kernel::Wait(Thread &thread, std::vector<ObjectRef> objects, bool all, 
 void Kernel::Wake()
 {
     const auto now = InterruptTime();
+    if (!timers.empty())
+        RunTimers();
     for (size_t i = 0; i < threads.size(); ++i)
     {
         // The thread whose turn is next is asked first.
@@ -571,7 +609,8 @@ void Kernel::Wake()
             continue;
         thread.wait.clear();
         thread.deadline = 0;
-        thread.result = status;
+        thread.result = status ? status : thread.success;
+        thread.success = 0;
         thread.has_result = true;
         thread.state = Thread::State::Ready;
     }
@@ -622,27 +661,31 @@ unsigned Kernel::NtYieldExecution(Thread &thread, const unsigned *)
     return 0x40000024;    // STATUS_NO_YIELD_PERFORMED
 }
 // ------------------------------------------------------------------ threads
-unsigned Kernel::NtCreateThread(Thread &, const unsigned *a)
+unsigned Kernel::NtCreateThread(Thread &thread, const unsigned *a)
 {
     // (out, access, attributes, process, client id, context, initial teb, suspended)
+    unsigned status;
+    Process *const target = Target(thread, a[3], status);
+    if (!target)
+        return status;
     unsigned context[0xcc / 4], stack[5];
     if (!memory->Get(a[5], context) || !memory->Get(a[6], stack))
         return AccessViolation;
-    auto thread = NewThread(context[0xb8 / 4], context[0xc4 / 4], stack[2], stack[3], stack[4], context[0xb0 / 4],
+    auto made = NewThread(*target, context[0xb8 / 4], context[0xc4 / 4], stack[2], stack[3], stack[4], context[0xb0 / 4],
                             context[0xa4 / 4]);
-    if (!thread)
+    if (!made)
         return NoMemory;
-    thread->suspended = a[7] & 0xff ? 1 : 0;
-    const unsigned id[2] = {0x100, thread->id};
+    made->suspended = a[7] & 0xff ? 1 : 0;
+    const unsigned id[2] = {target->id, made->id};
     if (a[4])
         memory->Put(a[4], id);
-    return memory->Put(a[0], NewHandle(thread, a[1])) ? Success : AccessViolation;
+    return memory->Put(a[0], NewHandle(made, a[1])) ? Success : AccessViolation;
 }
 unsigned Kernel::NtTerminateThread(Thread &thread, const unsigned *a)
 {
     unsigned alive = 0;
     for (const auto &one : threads)
-        alive += one->state != Thread::State::Ended;
+        alive += one->process == now && one->state != Thread::State::Ended;
     const auto object = a[0] ? Referenced(thread, a[0]) : Referenced(thread, CurrentThread);
     if (!object)
         return InvalidHandle;
@@ -654,11 +697,6 @@ unsigned Kernel::NtTerminateThread(Thread &thread, const unsigned *a)
     if (target.state == Thread::State::Ended)
         return Success;
     EndThread(target, a[1]);
-    if (alive == 1)
-    {
-        exit_status = a[1];
-        ended = true;
-    }
     return Success;
 }
 unsigned Kernel::NtSuspendThread(Thread &thread, const unsigned *a)
@@ -720,8 +758,7 @@ unsigned Kernel::NtRaiseException(Thread &thread, const unsigned *a)
     {
         // Nobody took it: the process ends with the code of the exception.
         Log("unhandled exception");
-        exit_status = record.code;
-        ended = true;
+        EndProcess(*thread.process, record.code);
         return Success;
     }
     if (!LoadContext(a[1]))
@@ -754,37 +791,85 @@ unsigned Kernel::NtRaiseHardError(Thread &, const unsigned *a)
         memory->Put(a[5], 0u);    // ResponseReturnToCaller
     return Success;
 }
+unsigned Kernel::NtCreateProcess(Thread &thread, const unsigned *a)
+{
+    // (out, access, attributes, parent, inherit, section, debug port, exception port)
+    const unsigned all[9] = {a[0], a[1], a[2], a[3], a[4] & 0xff ? 4u : 0u, a[5], a[6], a[7], 0};
+    return NtCreateProcessEx(thread, all);
+}
+unsigned Kernel::NtCreateProcessEx(Thread &thread, const unsigned *a)
+{
+    // (out, access, attributes, parent, flags, section, debug port, exception port, job)
+    unsigned status;
+    Process *const parent = Target(thread, a[3], status);
+    if (!parent)
+        return status;
+    const auto section = Get<Section>(a[5], Kind::Section, status);
+    if (!section)
+        return status;
+    if (!section->image)
+        return 0xc0000049;    // STATUS_SECTION_NOT_IMAGE
+    const auto process = NewProcess();
+    if (!process)
+        return NoMemory;
+    process->parent = parent->id;
+    process->program = section->image;
+    process->image = "C:" + section->file.substr(std::min(section->file.size(), options.drive_c.size()));
+    std::replace(process->image.begin(), process->image.end(), '/', '\\');
+    process->command_line = process->image;
+    if (a[4] & 4)
+        for (const auto &[handle, entry] : parent->handles)
+            if (entry.inherit)
+            {
+                process->handles[handle] = entry;
+                process->next_handle = std::max(process->next_handle, handle + 4);
+            }
+    if (!LoadProgram(*process))
+        return NoMemory;
+    Log("process " + std::to_string(process->id) + " is " + process->image);
+    return memory->Put(a[0], NewHandle(process, a[1])) ? Success : AccessViolation;
+}
 unsigned Kernel::NtTerminateProcess(Thread &thread, const unsigned *a)
 {
     if (!a[0])    // the other threads only
     {
         for (const auto &other : threads)
-            if (other.get() != &thread && other->state != Thread::State::Ended)
+            if (other.get() != &thread && other->process == now && other->state != Thread::State::Ended)
                 EndThread(*other, a[1]);
         return Success;
     }
     const auto object = Referenced(thread, a[0]);
     if (!object || object->kind != Kind::Process)
         return object ? ObjectTypeMismatch : InvalidHandle;
-    exit_status = a[1];
-    ended = true;
+    EndProcess(static_cast<Process &>(*object), a[1]);
     return Success;
 }
 // ---------------------------------------------------------------- questions
-unsigned Kernel::NtQueryInformationProcess(Thread &, const unsigned *a)
+unsigned Kernel::NtQueryInformationProcess(Thread &thread, const unsigned *a)
 {
-    unsigned out[6] = {}, bytes = 4;
+    const auto object = Referenced(thread, a[0]);
+    if (!object || object->kind != Kind::Process)
+        return object ? ObjectTypeMismatch : InvalidHandle;
+    const auto &process = static_cast<Process &>(*object);
+    unsigned out[9] = {}, bytes = 4;
     switch (a[1])
     {
     case 0:    // ProcessBasicInformation
-        out[0] = Pending, out[1] = peb, out[2] = 1, out[3] = 8, out[4] = 0x100;
+        out[0] = process.exit_status, out[1] = process.peb, out[2] = 1, out[3] = 8, out[4] = process.id, out[5] = process.parent;
         bytes = 24;
         break;
     case 7: break;                          // ProcessDebugPort: no debugger
     case 0x0c: out[0] = 1; break;           // ProcessDefaultHardErrorMode
+    case 0x12: out[0] = 0x0202; bytes = 2; break;   // ProcessPriorityClass: normal
+    case 0x17:                              // ProcessDeviceMap: drive C:, a fixed disk
+        out[0] = 4, out[1] = 0x00030000;
+        bytes = 36;
+        break;
     case 0x18: break;                       // ProcessSessionInformation
-    case 0x22: out[0] = execute_flags; break;
-    case 0x24: out[0] = cookie; break;      // ProcessCookie, for RtlEncodePointer
+    case 0x1a: break;                       // ProcessWow64Information: 32 bits all through
+    case 0x1c: break;                       // ProcessLUIDDeviceMapsEnabled
+    case 0x22: out[0] = process.execute_flags; break;
+    case 0x24: out[0] = process.cookie; break;      // ProcessCookie, for RtlEncodePointer
     default: return InvalidInfoClass;
     }
     if (a[3] != bytes)
@@ -796,8 +881,14 @@ unsigned Kernel::NtQueryInformationProcess(Thread &, const unsigned *a)
 unsigned Kernel::NtSetInformationProcess(Thread &, const unsigned *a)
 {
     if (a[1] == 0x22)
-        return memory->Get(a[2], execute_flags) ? Success : AccessViolation;
-    return a[1] == 0x0c || a[1] == 0x12 || a[1] == 5 ? Success : InvalidInfoClass;
+        return memory->Get(a[2], now->execute_flags) ? Success : AccessViolation;
+    switch (a[1])
+    {
+    // The priority, the hard errors, the ports for both and for the debugger,
+    // the class, the boost and the session: nothing here depends on them yet.
+    case 5: case 7: case 8: case 9: case 0x0c: case 0x12: case 0x16: case 0x18: case 0x1a: case 0x1c: case 0x1d: return Success;
+    }
+    return InvalidInfoClass;
 }
 unsigned Kernel::NtQueryInformationThread(Thread &thread, const unsigned *a)
 {
@@ -809,13 +900,13 @@ unsigned Kernel::NtQueryInformationThread(Thread &thread, const unsigned *a)
     switch (a[1])
     {
     case 0:    // ThreadBasicInformation
-        out[0] = target.exit_status, out[1] = target.teb, out[2] = 0x100, out[3] = target.id, out[4] = 1, out[5] = 8;
+        out[0] = target.exit_status, out[1] = target.teb, out[2] = target.process->id, out[3] = target.id, out[4] = 1, out[5] = 8;
         bytes = 28;
         break;
     case 9: out[0] = target.start; break;    // ThreadQuerySetWin32StartAddress
     case 12:                                 // ThreadAmILastThread
         for (const auto &one : threads)
-            alive += one->state != Thread::State::Ended;
+            alive += one->process == target.process && one->state != Thread::State::Ended;
         out[0] = alive == 1;
         break;
     default: return InvalidInfoClass;
@@ -892,8 +983,47 @@ unsigned Kernel::NtDisplayString(Thread &, const unsigned *a)
         options.print(narrow);
     return Success;
 }
-// The directories of the object manager are not there yet: names of objects
-// are whole paths, and no directory can be opened.
-unsigned Kernel::NtOpenDirectoryObject(Thread &, const unsigned *) { return ObjectNameNotFound; }
-unsigned Kernel::NtOpenSymbolicLinkObject(Thread &, const unsigned *) { return ObjectNameNotFound; }
+unsigned Kernel::NtQueryInstallUILanguage(Thread &, const unsigned *a) { return memory->Put(a[0], (unsigned short)0x409) ? Success : AccessViolation; }
+unsigned Kernel::NtOpenProcess(Thread &, const unsigned *a)
+{
+    // (out, access, attributes, client id)
+    unsigned id[2];
+    if (!memory->Get(a[3], id))
+        return AccessViolation;
+    if (id[1])
+    {
+        const auto thread = ThreadById(id[1]);
+        if (!thread)
+            return 0xc000000b;    // STATUS_INVALID_CID
+        id[0] = thread->process->id;
+    }
+    for (const auto &process : processes)
+        if (process->id == id[0] && !process->done)
+            return memory->Put(a[0], NewHandle(process, a[1])) ? Success : AccessViolation;
+    return 0xc000000b;
+}
+unsigned Kernel::NtOpenThread(Thread &, const unsigned *a)
+{
+    unsigned id[2];
+    if (!memory->Get(a[3], id))
+        return AccessViolation;
+    const auto thread = ThreadById(id[1]);
+    return !thread ? 0xc000000b : memory->Put(a[0], NewHandle(thread, a[1])) ? Success : AccessViolation;
+}
+// SMSS asks for these; there is no paging file, and the registry is whole.
+unsigned Kernel::NtCreatePagingFile(Thread &, const unsigned *) { return Success; }
+unsigned Kernel::NtInitializeRegistry(Thread &, const unsigned *) { return Success; }
+unsigned Kernel::NtFlushVirtualMemory(Thread &, const unsigned *) { return Success; }
+unsigned Kernel::NtShutdownSystem(Thread &, const unsigned *)
+{
+    Log("the system shuts down");
+    ended = true;
+    return Success;
+}
+unsigned Kernel::NtImpersonateThread(Thread &, const unsigned *) { return Success; }
+unsigned Kernel::NtSetDefaultHardErrorPort(Thread &, const unsigned *) { return Success; }
+unsigned Kernel::NtPrivilegeCheck(Thread &, const unsigned *a) { return memory->Put(a[2], (unsigned char)1) ? Success : AccessViolation; }
+unsigned Kernel::NtPrivilegeObjectAuditAlarm(Thread &, const unsigned *) { return Success; }
+unsigned Kernel::NtNotifyChangeKey(Thread &, const unsigned *) { return Pending; }    // nothing tells of changes yet
+unsigned Kernel::NtAlertThread(Thread &, const unsigned *) { return Success; }
 } // namespace Nt

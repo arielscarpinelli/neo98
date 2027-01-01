@@ -12,10 +12,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import nt_hive
+
 ROOT = Path(__file__).resolve().parents[1]
 DISK = ROOT / 'build/xp-files/c'
 SYSTEM32 = ('NTDLL.DLL', 'C_1252.NLS', 'C_437.NLS', 'L_INTL.NLS', 'LOCALE.NLS', 'UNICODE.NLS', 'SORTKEY.NLS',
-            'SORTTBLS.NLS', 'CTYPE.NLS')
+            'SORTTBLS.NLS', 'CTYPE.NLS', 'NTOSKRNL.EXE', 'WIN32K.SYS', 'SMSS.EXE', 'CSRSS.EXE', 'CSRSRV.DLL', 'BASESRV.DLL',
+            'WINSRV.DLL', 'KERNEL32.DLL', 'USER32.DLL', 'GDI32.DLL', 'FRAMEBUF.DLL')
+DRIVERS = ('DXG.SYS', 'DXGTHK.SYS')
 
 
 def unpack(archive, names, folder):
@@ -31,7 +35,14 @@ def fill(iso, disk=DISK):
     system = disk / 'WINDOWS/system32'
     system.mkdir(parents=True, exist_ok=True)
     (disk / 'WINDOWS/TEMP').mkdir(exist_ok=True)
-    wanted = [name for name in SYSTEM32 if not (system / name.lower()).exists()]
+    (system / 'drivers').mkdir(exist_ok=True)
+    places = {name: system / name.lower() for name in SYSTEM32} | {name: system / 'drivers' / name.lower() for name in DRIVERS}
+    wanted = [name for name, place in places.items() if not place.exists()]
+    registry = system / 'config/neoxp.registry'
+    if not registry.exists():
+        with tempfile.TemporaryDirectory() as temporary:
+            files = unpack(iso, ['I386/' + name for name in nt_hive.FILES], temporary)
+            nt_hive.make({name: files[name].read_bytes() for name in nt_hive.FILES}, registry)
     if not wanted:
         return []
     missing = []
@@ -39,11 +50,13 @@ def fill(iso, disk=DISK):
         names = [folder + name for file in wanted for folder in ('I386/', 'I386/SYSTEM32/') for name in (file, file[:-1] + '_')]
         files = unpack(iso, names, Path(temporary) / 'disc')
         for name in wanted:
+            # I386/SYSTEM32 has the SMSS.EXE of text mode setup; the one of
+            # Windows is the packed file.
             source = files.get(name)
-            if not source and name[:-1] + '_' in files:
+            if name[:-1] + '_' in files:
                 source = next(iter(unpack(files[name[:-1] + '_'], [], Path(temporary) / name).values()), None)
             if source:
-                shutil.copyfile(source, system / name.lower())
+                shutil.copyfile(source, places[name])
             else:
                 missing.append(name)
     return missing

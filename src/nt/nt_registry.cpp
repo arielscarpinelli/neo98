@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "nt_registry.h"
 #include "nt_kernel.h"
+#include <fstream>
+#include <iterator>
 #include <algorithm>
 #include <cstring>
 namespace Nt
@@ -74,14 +76,77 @@ void Kernel::StartRegistry()
             at = at->AddKey(part);
         return at;
     };
+    ReadRegistry();
     make({u"USER", u".DEFAULT"});
     make({u"MACHINE", u"HARDWARE"})->is_volatile = true;
     make({u"MACHINE", u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion"});
+    auto text_of = [](const std::u16string &text) {
+        const auto *bytes = reinterpret_cast<const unsigned char *>(text.c_str());
+        return std::vector<unsigned char>(bytes, bytes + text.size() * 2 + 2);
+    };
+    // What the start of a computer finds out about it.
+    const auto machine = make({u"MACHINE", u"HARDWARE", u"DESCRIPTION", u"System"});
+    machine->SetValue(u"Identifier", 1, text_of(u"AT/AT COMPATIBLE"));
+    const auto processor = make({u"MACHINE", u"HARDWARE", u"DESCRIPTION", u"System", u"CentralProcessor", u"0"});
+    processor->SetValue(u"Identifier", 1, text_of(u"x86 Family 6 Model 8 Stepping 0"));
+    processor->SetValue(u"VendorIdentifier", 1, text_of(u"GenuineIntel"));
+    processor->SetValue(u"~MHz", 4, {0xe8, 3, 0, 0});
+    // Where a driver of a screen has its settings.
+    const std::u16string place = u"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\VgaSave\\Device0";
+    const auto video = make({u"MACHINE", u"HARDWARE", u"DEVICEMAP", u"VIDEO"});
+    video->SetValue(u"\\Device\\Video0", 1, text_of(place));
+    video->SetValue(u"MaxObjectNumber", 4, {0, 0, 0, 0});
     const auto session = make({u"MACHINE", u"SYSTEM", u"CurrentControlSet", u"Control", u"Session Manager"});
     const unsigned timeout = 2592000;    // the default of Windows XP, in seconds
     std::vector<unsigned char> data(4);
     memcpy(data.data(), &timeout, 4);
-    session->SetValue(u"CriticalSectionTimeout", 4, data);
+    if (!session->Value(u"CriticalSectionTimeout"))
+        session->SetValue(u"CriticalSectionTimeout", 4, data);
+}
+void Kernel::ReadRegistry()
+{
+    // What tools/nt_hive.py made from the INF files of the disc: for each key
+    // or value the lengths, then the texts.
+    bool exists, parent;
+    const std::string path = HostPath(u"\\SystemRoot\\system32\\config\\neoxp.registry", exists, parent);
+    std::ifstream file(path, std::ios::binary);
+    const std::vector<char> all{std::istreambuf_iterator<char>(file), {}};
+    if (!exists || all.size() < 4 || memcmp(all.data(), "NXR1", 4))
+        return;
+    std::u16string last;
+    auto node = registry;
+    for (size_t at = 4; at + 12 <= all.size();)
+    {
+        unsigned short lengths[2];
+        unsigned kind[2];
+        memcpy(lengths, all.data() + at, 4);
+        memcpy(kind, all.data() + at + 4, 8);
+        at += 12;
+        const bool value = lengths[1] != 0xffff;
+        const size_t name_size = value ? lengths[1] * 2u : 0;
+        if (at + lengths[0] * 2u + name_size + kind[1] > all.size())
+            break;
+        std::u16string key(lengths[0], 0), name(name_size / 2, 0);
+        memcpy(key.data(), all.data() + at, key.size() * 2);
+        memcpy(name.data(), all.data() + at + key.size() * 2, name_size);
+        at += key.size() * 2 + name_size;
+        if (key != last)
+        {
+            node = registry;
+            for (size_t from = key.find(u'\\', 1); from != std::u16string::npos;)
+            {
+                const size_t to = key.find(u'\\', from + 1);
+                const std::u16string part = key.substr(from + 1, to == std::u16string::npos ? to : to - from - 1);
+                const auto known = node->Key(part);
+                node = known ? known : node->AddKey(part);
+                from = to;
+            }
+            last = key;
+        }
+        if (value)
+            node->SetValue(name, kind[0], {all.data() + at, all.data() + at + kind[1]});
+        at += kind[1];
+    }
 }
 unsigned Kernel::FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNode> &node, bool &made, bool is_volatile)
 {

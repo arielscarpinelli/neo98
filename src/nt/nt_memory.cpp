@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "nt_memory.h"
 #include "nt_status.h"
-#include <cstdlib>
+#include "nt_system.h"
 #include <cstring>
+#include <sys/mman.h>
 namespace Nt
 {
 static constexpr unsigned PageSize = 0x1000, Granularity = 0x10000;
 HostMemory::HostMemory(unsigned wanted) : size((wanted + Granularity - 1) & ~(Granularity - 1))
 {
-    bytes = static_cast<unsigned char *>(aligned_alloc(Granularity, size));
-    if (bytes)
-        memset(bytes, 0, size);
+    // Cleared pages that cost nothing until they are used.
+    void *pages = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    bytes = pages == MAP_FAILED ? nullptr : static_cast<unsigned char *>(pages);
 }
-HostMemory::~HostMemory() { free(bytes); }
+HostMemory::~HostMemory()
+{
+    if (bytes)
+        munmap(bytes, size);
+}
 bool AddressSpace::ValidProtect(unsigned protect)
 {
     const unsigned rights = protect & 0xff;
@@ -45,7 +50,8 @@ Region *AddressSpace::Find(unsigned address)
 }
 bool AddressSpace::Room(unsigned base, unsigned size) const
 {
-    if (!size || base < Lowest || base > Highest || size - 1 > Highest - base)
+    // A program may take the first 64 KB when it asks for them by address.
+    if (!size || (base && base < Lowest) || base > Highest || size - 1 > Highest - base)
         return false;
     auto next = regions.lower_bound(base);
     if (next != regions.end() && next->first - base < size)
@@ -88,7 +94,7 @@ unsigned AddressSpace::Allocate(unsigned &base, unsigned &size, unsigned type, u
         if (bytes > Highest)
             return NoMemory;
         const unsigned at = base ? start : Hole(unsigned(bytes), type & Mem::TopDown);
-        if (!at)
+        if (!at && !base)
             return NoMemory;
         if (!Room(at, unsigned(bytes)))
             return ConflictingAddresses;
@@ -212,10 +218,10 @@ unsigned AddressSpace::Protect(unsigned &base, unsigned &size, unsigned protect,
     return Success;
 }
 unsigned AddressSpace::Map(unsigned &base, unsigned size, unsigned protect, unsigned type,
-                           std::shared_ptr<HostMemory> shared, const std::string &file, unsigned offset)
+                           std::shared_ptr<HostMemory> shared, const std::string &file, unsigned offset, bool top)
 {
     size = (size + PageSize - 1) & ~(PageSize - 1);
-    const unsigned at = base ? base & ~(Granularity - 1) : Hole(size, false);
+    const unsigned at = base ? base & ~(Granularity - 1) : Hole(size, type == Mem::Mapped && top);
     if (!at)
         return NoMemory;
     if (!Room(at, size))
@@ -291,10 +297,20 @@ bool AddressSpace::Check(unsigned address, unsigned size, unsigned need)
 }
 bool AddressSpace::Read(unsigned address, void *out, unsigned size)
 {
+    if (address >= SystemSpace::Lowest && size)
+    {
+        const auto *bytes = kernel && system ? system->Host(address, size) : nullptr;
+        return bytes && memcpy(out, bytes, size);
+    }
     return Check(address, size, X86::Prot::Read) && (!size || !cpu.Read(address, out, size));
 }
 bool AddressSpace::Write(unsigned address, const void *data, unsigned size)
 {
+    if (address >= SystemSpace::Lowest && size)
+    {
+        auto *bytes = kernel && system ? system->Host(address, size) : nullptr;
+        return bytes && memcpy(bytes, data, size);
+    }
     if (!Check(address, size, X86::Prot::Write) || (size && cpu.Write(address, data, size)))
         return false;
     for (unsigned long long at = address & ~(PageSize - 1); at < (unsigned long long)address + size; at += PageSize)
