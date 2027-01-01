@@ -16,6 +16,8 @@ gates:
          font signature, and takes its nine words off the stack; its metrics
          and those of GDI.93 GetTextMetrics have the 16-bit order: eight
          words, the nine bytes from tmItalic on, tmOverhang and the aspects
+         (Windows 98 SE answers the same for its System font: 16, 13, 3, 3, 0,
+         7, 14, 700; 0, 0, 0, 32, 255, 128, 32, 33, 0; 0, 96, 96)
 
 The program writes its words again after each part, so a part that stops the
 run leaves the ones before it; the log line of the stop is printed.

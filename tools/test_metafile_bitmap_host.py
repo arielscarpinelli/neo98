@@ -74,7 +74,7 @@ WINDOWS98 = [
     'play stretched setdib8 top=ffffff bottom=ffffff',
     'play stretched setdib24 top=ffffff bottom=ffffff',
 ]
-# Not measured in Windows: a height below zero on a page whose y points up.
+# A height below zero on a page whose y points up; also measured in Windows 98 SE.
 UPWARD = 'upward 1 top=0000ff bottom=ff0000'
 
 
