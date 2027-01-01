@@ -74,6 +74,7 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
             unsigned mode;
             if (!memory->Get(in, mode) || (mode &= 0x3fffffff) >= modes.size())
                 return InvalidParameter;
+            const std::lock_guard guard(screen_lock);
             screen.mode = mode;
             screen.width = modes[mode].width;
             screen.height = modes[mode].height;
@@ -88,6 +89,7 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
             const unsigned bytes = 8 << 20;
             if (!screen.memory)
             {
+                const std::lock_guard guard(screen_lock);
                 screen.memory = std::make_shared<HostMemory>(bytes);
                 screen.base = system->MapView(bytes, screen.memory);
             }
@@ -100,6 +102,32 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
     snprintf(text, sizeof text, " is asked %08x, %u bytes in, %u out", code, in_size, out_size);
     Log(std::string(device.begin(), device.end()) + text);
     return InvalidDeviceRequest;
+}
+bool Kernel::CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned &height) const
+{
+    Screen now;
+    {
+        const std::lock_guard guard(screen_lock);
+        now = screen;
+    }
+    if (!now.memory || !now.memory->bytes || !now.width)
+        return false;
+    width = now.width, height = now.height;
+    pixels.resize(size_t(width) * height);
+    for (unsigned y = 0; y < height; ++y)
+    {
+        const unsigned char *from = now.memory->bytes + y * now.stride;
+        unsigned *to = &pixels[size_t(y) * width];
+        if (now.bits == 32)
+            memcpy(to, from, size_t(width) * 4);
+        else
+            for (unsigned x = 0; x < width; ++x)
+            {
+                const unsigned color = from[x * 2] | from[x * 2 + 1] << 8;
+                to[x] = (color >> 11) * 255 / 31 << 16 | (color >> 5 & 63) * 255 / 63 << 8 | (color & 31) * 255 / 31;
+            }
+    }
+    return true;
 }
 bool Kernel::SaveScreen(const std::string &path) const
 {

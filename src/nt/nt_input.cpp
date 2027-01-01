@@ -98,6 +98,33 @@ void Kernel::MoveMouse(unsigned x, unsigned y, unsigned buttons)
     mouse->data.insert(mouse->data.end(), bytes, bytes + sizeof record);
     FinishReads(*mouse);
 }
+void Kernel::Post(const Input &input)
+{
+    {
+        const std::lock_guard guard(inbox_lock);
+        // Of moves nobody has looked at yet the last one is enough.
+        if (input.what == Input::What::Mouse && !input.buttons && !inbox.empty() && inbox.back().what == input.what && !inbox.back().buttons)
+            inbox.back() = input;
+        else
+            inbox.push_back(input);
+    }
+    inbox_filled.notify_one();
+}
+void Kernel::TakeInput()
+{
+    std::deque<Input> taken;
+    {
+        const std::lock_guard guard(inbox_lock);
+        taken.swap(inbox);
+    }
+    for (const Input &input : taken)
+        switch (input.what)
+        {
+        case Input::What::Key: PressKey(input.scan, input.up, input.extended); break;
+        case Input::What::Mouse: MoveMouse(std::min(input.x, screen.width - 1), std::min(input.y, screen.height - 1), input.buttons); break;
+        case Input::What::Stop: ended = true; break;
+        }
+}
 void Kernel::Type(const std::string &text)
 {
     // The keys of an American keyboard, by scan code.

@@ -900,7 +900,7 @@ unsigned Kernel::XIoGetStackLimits(Thread &thread, const unsigned *a)
 }
 unsigned Kernel::XDxApiGetVersion(Thread &, const unsigned *) { return 0; }
 unsigned Kernel::XIoSetThreadHardErrorMode(Thread &, const unsigned *) { return 1; }
-unsigned Kernel::XIoCreateFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], a[7], a[8]); }
+unsigned Kernel::XIoCreateFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], a[7], a[8], a[5]); }
 unsigned Kernel::XExRaiseHardError(Thread &thread, const unsigned *a) { return NtRaiseHardError(thread, a); }
 // The watchdog bounds how long a display driver may take. Nobody waits here.
 unsigned Kernel::XWdAllocateDeferredWatchdog(Thread &, const unsigned *) { return system->Allocate(0x100); }

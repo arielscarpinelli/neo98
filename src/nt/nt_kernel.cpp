@@ -879,6 +879,8 @@ void Kernel::Call(Thread &thread)
 }
 void Kernel::Schedule()
 {
+    if (options.window)
+        TakeInput();
     // A program that looks at the clock all the time never lets it get quiet.
     if (!script.empty())
         RunScript();
@@ -928,7 +930,7 @@ void Kernel::Schedule()
                 return;
             sleeping = true;
         }
-        if (!sleeping)
+        if (!sleeping && !options.window)
         {
             std::string text = "Every thread waits for something that never comes:";
             for (const auto &thread : threads)
@@ -937,7 +939,18 @@ void Kernel::Schedule()
             return Fail(text);
         }
         const auto now = InterruptTime();
-        if (next > now)
+        if (options.window)
+        {
+            {
+                std::unique_lock guard(inbox_lock);
+                const auto most = std::min<unsigned long long>(next > now ? next - now : 0, 10000000);    // a second
+                inbox_filled.wait_for(guard, std::chrono::nanoseconds(most * 100), [this] { return !inbox.empty(); });
+            }
+            TakeInput();
+            if (ended)
+                return;
+        }
+        else if (next > now)
             std::this_thread::sleep_for(std::chrono::nanoseconds((next - now) * 100));
     }
 }

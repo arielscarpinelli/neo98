@@ -15,6 +15,7 @@
 #include <map>
 #include <array>
 #include <cstdio>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <string>
@@ -313,6 +314,7 @@ class Kernel
         bool win32k = false;                 // and WIN32K.SYS before the program
         std::string userinit;                // what the registry names as the first program of a user
         std::string setup;                   // WINLOGON runs this in the place of Setup, as at the first start
+        bool window = false;                 // somebody sits in front of it: with nothing to do it waits for them
         bool keep = false;                   // write the registry back at the end
         unsigned blocks = 0;                 // log 6000 blocks of code from this address on; 1: those before each exception
         unsigned long long limit = 0;        // most service calls before the run is given up
@@ -328,6 +330,17 @@ class Kernel
     bool LoadScript(const std::string &path);    // what to type and click, for tests
     void PressKey(unsigned scan, bool up, bool extended);
     void MoveMouse(unsigned x, unsigned y, unsigned buttons);
+    // For a window in another thread of the host. Everything else here belongs
+    // to the thread that runs the kernel.
+    struct Input
+    {
+        enum class What { Key, Mouse, Stop } what = What::Stop;
+        unsigned scan = 0;            // of a key
+        bool up = false, extended = false;
+        unsigned x = 0, y = 0, buttons = 0;    // as in MOUSE_INPUT_DATA: 1 2 left, 4 8 right, 10h 20h middle, 400h wheel
+    };
+    void Post(const Input &input);
+    bool CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned &height) const;    // as XRGB; false before there is one
     bool SaveScreen(const std::string &path) const;    // a BMP of what the screen shows
     unsigned ExitStatus() const { return exit_status; }
     unsigned long long Calls() const { return calls; }
@@ -403,7 +416,7 @@ class Kernel
     unsigned Inform(const unsigned *a, const std::vector<unsigned char> &out, unsigned least);
     unsigned ReadWhole(const File &file, std::vector<unsigned char> &bytes);
     unsigned OpenFile(unsigned out, unsigned access, unsigned attributes, unsigned block, unsigned disposition,
-                      unsigned choices);
+                      unsigned choices, unsigned wanted = 0);
     unsigned CopyMemory(Thread &thread, const unsigned *arguments, bool write);
     void StartRegistry();
     void ReadRegistry();
@@ -535,6 +548,11 @@ unsigned ListProcesses(const unsigned *);
         std::shared_ptr<HostMemory> memory;
         unsigned base = 0, mode = 0, width = 0, height = 0, stride = 0, bits = 0;
     } screen;
+    mutable std::mutex screen_lock;      // for its size and its memory; the points themselves may change while they are read
+    std::mutex inbox_lock;
+    std::condition_variable inbox_filled;
+    std::deque<Input> inbox;
+    void TakeInput();
     std::shared_ptr<InputDevice> keys, mouse;
     ObjectRef shutdown_event;
     struct Step { unsigned delay = 0; std::string action, rest; };

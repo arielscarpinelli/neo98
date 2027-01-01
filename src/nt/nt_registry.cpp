@@ -289,6 +289,12 @@ unsigned Kernel::NtSaveKey(Thread &, const unsigned *a)
         return status;
     return WriteHive(*node, u"\\Hive", file->path) ? Success : 0xc000014d;
 }
+// A key that only says where the real one is, as Software\Classes of each user
+// does: its one value holds the path.
+static bool IsLink(const KeyNode &node)
+{
+    return node.values.size() == 1 && node.values[0].type == 6 && !CompareNames(node.values[0].name, u"SymbolicLinkValue");
+}
 unsigned Kernel::FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNode> &node, bool &made, bool is_volatile)
 {
     unsigned fields[4];
@@ -299,6 +305,7 @@ unsigned Kernel::FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNo
     if (fields[0] != 24)
         return InvalidParameter;
     std::u16string_view rest = path;
+    unsigned links = 0;
     if (fields[1])
     {
         unsigned status;
@@ -346,6 +353,21 @@ unsigned Kernel::FindKey(unsigned attributes, bool create, std::shared_ptr<KeyNo
             made = true;
         }
         node = next;
+        if (!made && IsLink(*node) && !(rest.empty() && fields[3] & 0x100))    // OBJ_OPENLINK wants the link itself
+        {
+            const auto &target = node->values[0].data;
+            std::u16string whole(target.size() / 2, 0);
+            memcpy(whole.data(), target.data(), whole.size() * 2);
+            while (!whole.empty() && !whole.back())
+                whole.pop_back();
+            if (++links > 32 || whole.size() < 11 || CompareNames(std::u16string_view(whole).substr(0, 10), u"\\REGISTRY\\"))
+                return ObjectNameNotFound;
+            if (!rest.empty())
+                whole += u"\\" + std::u16string(rest);
+            path = whole.substr(10);
+            rest = path;
+            node = registry;
+        }
     }
     return Success;
 }

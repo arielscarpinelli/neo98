@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 namespace Nt
 {
@@ -28,6 +29,31 @@ File::~File()
         close(descriptor);
     if (remove)
         directory ? rmdir(path.c_str()) : unlink(path.c_str());
+}
+// Read-only, hidden, system and archive have no place in a host's file, so they
+// go beside it. Where the file system keeps nothing beside files they are lost.
+static const char attribute_name[] = "user.neoxp.attributes";
+static unsigned StoredAttributes(const std::string &path, bool directory)
+{
+    unsigned char value = directory ? 0 : 0x20;
+#ifdef __APPLE__
+    getxattr(path.c_str(), attribute_name, &value, 1, 0, 0);
+#else
+    getxattr(path.c_str(), attribute_name, &value, 1);
+#endif
+    const unsigned all = (value & 0x27) | (directory ? 0x10 : 0);
+    return all ? all : 0x80;    // FILE_ATTRIBUTE_NORMAL
+}
+static void StoreAttributes(const std::string &path, bool directory, unsigned attributes)
+{
+    const unsigned char value = attributes & 0x27;
+    if (((StoredAttributes(path, directory) ^ value) & 0x27) == 0)
+        return;
+#ifdef __APPLE__
+    setxattr(path.c_str(), attribute_name, &value, 1, 0, 0);
+#else
+    setxattr(path.c_str(), attribute_name, &value, 1, 0);
+#endif
 }
 static bool SameName(const std::string &a, const std::string &b)
 {
@@ -137,7 +163,7 @@ unsigned Kernel::ReadWhole(const File &file, std::vector<unsigned char> &bytes)
     return Success;
 }
 unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, unsigned block, unsigned disposition,
-                          unsigned choices)
+                          unsigned choices, unsigned wanted)
 {
     std::u16string name;
     if (const unsigned status = ReadName(attributes, name))
@@ -203,6 +229,8 @@ unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, un
         if (replace && ftruncate(file->descriptor, 0))
             return AccessDenied;
     }
+    if (!exists || replace)
+        StoreAttributes(path, directory, wanted | (directory ? 0 : 0x20));
     // FILE_OPENED, FILE_CREATED, FILE_OVERWRITTEN, FILE_SUPERSEDED
     const unsigned result[2] = {Success, !exists ? 2u : !replace ? 1u : disposition == 0 ? 0u : 3u};
     return memory->Put(block, result) && memory->Put(out, NewHandle(file, access)) ? Success : AccessViolation;
@@ -264,7 +292,7 @@ unsigned Kernel::NtDeleteFile(Thread &, const unsigned *a)
         return parent ? unsigned(ObjectNameNotFound) : 0xc000003a;    // STATUS_OBJECT_PATH_NOT_FOUND
     return remove(path.c_str()) ? AccessDenied : Success;
 }
-unsigned Kernel::NtCreateFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], a[7], a[8]); }
+unsigned Kernel::NtCreateFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], a[7], a[8], a[5]); }
 unsigned Kernel::NtOpenFile(Thread &, const unsigned *a) { return OpenFile(a[0], a[1], a[2], a[3], 1, a[5]); }
 // A transfer is over: tells those who wait for it.
 unsigned Kernel::Transferred(Thread &thread, File &file, const unsigned *a, unsigned status, unsigned done)
@@ -374,11 +402,11 @@ struct Basic    // FILE_BASIC_INFORMATION
     unsigned long long created, read, written, changed;
     unsigned attributes, pad;
 };
-static Basic BasicOf(const struct stat &info)
+static Basic BasicOf(const struct stat &info, const std::string &path)
 {
     auto time = [](long long seconds) { return 116444736000000000ull + (unsigned long long)seconds * 10000000; };
     return {time(info.st_mtime), time(info.st_atime), time(info.st_mtime), time(info.st_ctime),
-            S_ISDIR(info.st_mode) ? 0x10u : 0x20u, 0};
+            StoredAttributes(path, S_ISDIR(info.st_mode)), 0};
 }
 // Writes what fits and says so: names at the end of a structure may be cut,
 // the part in front of them may not.
@@ -403,7 +431,7 @@ unsigned Kernel::NtQueryInformationFile(Thread &thread, const unsigned *a)
     if (stat(file->path.c_str(), &info))
         return ObjectNameNotFound;
     // FileAllInformation is most of the others, one behind the other.
-    const Basic basic = BasicOf(info);
+    const Basic basic = BasicOf(info, file->path);
     const unsigned long long size = file->directory ? 0 : info.st_size, allocated = (size + 0xfff) & ~0xfffull, id = info.st_ino;
     std::u16string name = file->name.substr(std::min(file->name.size(), file->name.find(u':') + 1));
     if (name.empty())
@@ -510,7 +538,24 @@ unsigned Kernel::NtSetInformationFile(Thread &thread, const unsigned *a)
         file->path = path;
         file->name = name;
     }
-    else if (a[4] != 4 && a[4] != 19)    // times and allocation are left alone
+    else if (a[4] == 4)    // FileBasicInformation: 0 leaves a field alone
+    {
+        Basic basic;
+        if (!memory->Get(a[2], basic))
+            return AccessViolation;
+        if (basic.attributes)
+            StoreAttributes(file->path, file->directory, basic.attributes);
+        timespec times[2];
+        const unsigned long long given[2] = {basic.read, basic.written};
+        for (int i = 0; i < 2; ++i)
+        {
+            const bool has = given[i] > 116444736000000000ull && given[i] < 0x8000000000000000ull;
+            times[i].tv_sec = has ? time_t((given[i] - 116444736000000000ull) / 10000000) : 0;
+            times[i].tv_nsec = has ? long(given[i] % 10000000) * 100 : UTIME_OMIT;
+        }
+        utimensat(AT_FDCWD, file->path.c_str(), times, 0);
+    }
+    else if (a[4] != 19)    // the allocation is the host's business
         return InvalidInfoClass;
     const unsigned result[2] = {};
     return memory->Put(a[1], result) ? Success : AccessViolation;
@@ -561,7 +606,7 @@ unsigned Kernel::NtQueryAttributesFile(Thread &, const unsigned *a)
         return ObjectPathNotFound;
     if (!exists || stat(path.c_str(), &info))
         return ObjectNameNotFound;
-    return memory->Put(a[1], BasicOf(info)) ? Success : AccessViolation;
+    return memory->Put(a[1], BasicOf(info, path)) ? Success : AccessViolation;
 }
 unsigned Kernel::NtQueryFullAttributesFile(Thread &, const unsigned *a)
 {
@@ -575,7 +620,7 @@ unsigned Kernel::NtQueryFullAttributesFile(Thread &, const unsigned *a)
         return ObjectPathNotFound;
     if (!exists || stat(path.c_str(), &info))
         return ObjectNameNotFound;
-    const Basic basic = BasicOf(info);
+    const Basic basic = BasicOf(info, path);
     const unsigned long long size = S_ISDIR(info.st_mode) ? 0 : info.st_size;
     // FILE_NETWORK_OPEN_INFORMATION: times, allocated, size, attributes
     const unsigned long long out[7] = {basic.created, basic.read, basic.written, basic.changed, (size + 0xfff) & ~0xfffull, size, basic.attributes};
@@ -708,7 +753,7 @@ unsigned Kernel::NtQueryDirectoryFile(Thread &, const unsigned *a)
             memcpy(entry.data() + 8, &length, 4);
         else
         {
-            const Basic basic = BasicOf(info);
+            const Basic basic = BasicOf(info, folder->path + "/" + name);
             const unsigned long long size = S_ISDIR(info.st_mode) ? 0 : info.st_size, allocated = (size + 0xfff) & ~0xfffull;
             memcpy(entry.data() + 8, &basic, 32);
             memcpy(entry.data() + 40, &size, 8);
