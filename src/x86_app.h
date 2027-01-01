@@ -2036,6 +2036,8 @@ private:
     unsigned HalGetDriverInfo(unsigned data);
     unsigned HalDriverInfo2(unsigned out, unsigned expected);
     unsigned HalContextCreate(unsigned data);
+    void HalOfferFormats(unsigned interface_version);
+    void HalContextsEnded();
     unsigned HalDrawPrimitives2(unsigned data);
     unsigned HalClear2(unsigned data);
     // src/x86_gdi_device.cpp: Escape, the print document group and the

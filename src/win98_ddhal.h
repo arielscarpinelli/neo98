@@ -471,6 +471,9 @@ constexpr U DestroyLocal = 0x04, DestroyLocalResult = 0x08;
 // D3DHAL_CONTEXTCREATEDATA: lpDDLcl 0, lpDDSLcl 4, lpDDSZLcl 8, dwPID c, dwhContext 10, ddrval 14
 constexpr U ContextLocal = 0x00, ContextTarget = 0x04, ContextZ = 0x08, ContextPid = 0x0c;
 constexpr U ContextHandle = 0x10, ContextResult = 0x14;
+// dwhContext says on the way in which device the program made: 0 for
+// IDirect3DDevice, 1 for IDirect3DDevice2, 2 for IDirect3DDevice3, then more.
+constexpr U ContextDirectX6 = 2;
 // D3DHAL_CONTEXTDESTROYDATA: dwhContext 0, ddrval 4. D3DHAL_CONTEXTDESTROYALLDATA: dwPID 0, ddrval 4.
 constexpr U DestroyContext = 0x00, DestroyContextResult = 0x04;
 // D3DHAL_SCENECAPTUREDATA: dwhContext 0, dwFlag 4, ddrval 8
