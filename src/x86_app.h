@@ -1842,6 +1842,7 @@ private:
     static void SetGpuBackend(Gpu::Backend *);
     static bool DirectDrawHalAvailable();
     struct DirectDrawHal;
+    struct FileWaiter;
     struct HalVertexShader;   // a declared vertex shader of the DirectX 8 driver model
     struct HalElement;        // one element of a vertex layout
     struct HalDeclaration9;   // a vertex declaration of the DirectX 9 driver model
