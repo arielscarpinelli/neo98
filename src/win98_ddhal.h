@@ -571,6 +571,9 @@ constexpr U TextureTransformFlags = 24, AddressW = 25;
 namespace RS
 {
 constexpr U TextureHandle = 1, TextureMapBlend = 21;
+// The texture of a device of DirectX 5 or older, now states of stage 0.
+constexpr U TextureAddress = 3, TextureMag = 17, TextureMin = 18, BorderColor = 43, TextureAddressU = 44;
+constexpr U TextureAddressV = 45, MipMapLodBias = 46, Anisotropy = 49;
 constexpr U ZEnable = 7, FillMode = 8, ShadeMode = 9, ZWriteEnable = 14, AlphaTestEnable = 15;
 constexpr U SrcBlend = 19, DestBlend = 20, CullMode = 22, ZFunc = 23, AlphaRef = 24, AlphaFunc = 25;
 constexpr U DitherEnable = 26, AlphaBlendEnable = 27, FogEnable = 28, SpecularEnable = 29;

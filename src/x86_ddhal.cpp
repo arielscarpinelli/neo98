@@ -3470,6 +3470,29 @@ void Application::HalSetRenderState(HalContext &c, unsigned state, unsigned valu
         HalSetStageState(c, 0, H::TSS::ColorOp, color);
         HalSetStageState(c, 0, H::TSS::AlphaOp, alpha);
     }
+    // The filters and addresses too, which DirectX 8 no longer has: without
+    // them every program of DirectX 5 drew its textures unfiltered (the
+    // "Bilinear Filter" of Tomb Raider III).
+    if (ddhal->dx_version >= 0x800) return;
+    switch (state)
+    {
+    case H::RS::TextureAddress: HalSetStageState(c, 0, H::TSS::Address, value); break;
+    case H::RS::TextureAddressU: HalSetStageState(c, 0, H::TSS::AddressU, value); break;
+    case H::RS::TextureAddressV: HalSetStageState(c, 0, H::TSS::AddressV, value); break;
+    case H::RS::BorderColor: HalSetStageState(c, 0, H::TSS::BorderColor, value); break;
+    case H::RS::MipMapLodBias: HalSetStageState(c, 0, H::TSS::MipMapLodBias, value); break;
+    case H::RS::Anisotropy: HalSetStageState(c, 0, H::TSS::MaxAnisotropy, value); break;
+    case H::RS::TextureMag: HalSetStageState(c, 0, H::TSS::MagFilter, value == 1 ? 1 : 2); break;
+    case H::RS::TextureMin:
+        // D3DFILTER_NEAREST 1, LINEAR 2, MIPNEAREST 3, MIPLINEAR 4,
+        // LINEARMIPNEAREST 5, LINEARMIPLINEAR 6: the word before MIP is the
+        // filter between the levels, the one after it the filter within one.
+        if (value < 1 || value > 6) break;
+        HalSetStageState(c, 0, H::TSS::MinFilter, value & 1 ? 1 : 2);
+        HalSetStageState(c, 0, H::TSS::MipFilter, (value + 1) / 2);
+        break;
+    default: break;
+    }
 }
 void Application::HalSetStageState(HalContext &c, unsigned stage, unsigned state, unsigned value)
 {

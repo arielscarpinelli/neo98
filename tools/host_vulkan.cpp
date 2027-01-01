@@ -1078,13 +1078,16 @@ class Vulkan final : public Gpu::Backend, private Batch
         info.magFilter = key[2] >= 2 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         info.minFilter = key[3] >= 2 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         info.mipmapMode = key[4] == 3 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        info.maxLod = key[4] >= 2 ? 12.0f : 0.0f;
+        // Without mip levels a little above zero, which still is level 0: a
+        // maximum of zero makes every texture a magnified one for Vulkan, and
+        // the filter for smaller ones was never used.
+        info.maxLod = key[4] >= 2 ? 12.0f : 0.25f;
         info.addressModeU = address(key[0]);
         info.addressModeV = address(key[1]);
         info.addressModeW = address(key[6]);
         info.mipLodBias = std::clamp(Fixed::Float(key[7]), -properties.limits.maxSamplerLodBias,
                                      properties.limits.maxSamplerLodBias);
-        info.minLod = std::min(float(key[8]), info.maxLod);
+        info.minLod = key[4] >= 2 ? std::min(float(key[8]), info.maxLod) : 0.0f;
         info.anisotropyEnable = features.samplerAnisotropy && key[5] > 1;
         info.maxAnisotropy = std::clamp(float(key[5]), 1.0f, properties.limits.maxSamplerAnisotropy);
         VkSampler result = VK_NULL_HANDLE;
