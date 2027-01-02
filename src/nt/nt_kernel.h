@@ -513,8 +513,10 @@ class Kernel
     unsigned driver_entry = 0, display_table = 0;
     std::vector<unsigned> display_calls;
     unsigned long long flip_done = 0;    // when the last flip is seen
+    unsigned early_flips = 0;            // asked for since then, and refused
     unsigned long long picture_time = 0, unseen_time = 0;    // when the screen got its picture, and when the last of the others came
-    std::vector<unsigned> unseen;    // places of pictures that are with the GPU alone; the last is the newest
+    std::vector<unsigned> unseen;    // places of pictures that are with the GPU alone
+    unsigned newest = 0;             // the place of the last one, shown or not
     void ShowPicture(unsigned place);
     void FetchPicture(unsigned place);
     void SettlePictures();

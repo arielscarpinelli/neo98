@@ -131,7 +131,7 @@ unsigned Kernel::XDrvDisableDirectDraw(Thread &, const unsigned *)
     if (Direct3DDriver::gpu_backend)
         Direct3DDriver::gpu_backend->Release(screen.memory->bytes, VideoBytes);
     const std::lock_guard guard(screen_lock);
-    screen.start = 0;
+    screen.start = newest = 0;
     return 0;
 }
 // What the program of this thread does with Direct3D; nothing without a GPU.
@@ -147,7 +147,7 @@ Direct3DDriver *Kernel::Graphics(Thread &thread)
         direct3d->video_bytes = VideoBytes;
         direct3d->mode = [this](int &width, int &height, int &depth) { width = int(screen.width), height = int(screen.height), depth = int(screen.bits); };
         // For the program its last picture is on the screen, seen or not.
-        direct3d->shown = [this] { return screen.memory->bytes + (unseen.empty() ? screen.start : unseen.back()); };
+        direct3d->shown = [this] { return screen.memory->bytes + newest; };
         direct3d->log = [this](const std::string &text) { Log(text); };
         direct3d->trace = options.trace || getenv("NEOXP_TRACE_D3D");
     }
@@ -256,7 +256,7 @@ void Kernel::SettlePictures()
     const auto places = std::exchange(unseen, {});
     for (const unsigned place : places)
         FetchPicture(place);
-    ShowPicture(places.back());
+    ShowPicture(newest);
 }
 unsigned long long Kernel::RunPictures()
 {
@@ -278,8 +278,12 @@ unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
     if (!(flags & 8) && time < flip_done)
     {
         system->Put(a[0] + 16, unsigned(StillDrawing));
+        // DirectX 9 waits by asking millions of times: it gets short rests. One
+        // that asks now and then, with other work between, goes on at once.
         if (flags & 1)
             SleepUntil(thread, flip_done);
+        else if (++early_flips > 8)
+            SleepUntil(thread, std::min(flip_done, time + 2000));
         return Handled;
     }
     const unsigned target = system->Get<unsigned>(system->Get<unsigned>(a[0] + 8));
@@ -290,6 +294,7 @@ unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
     // is never seen: it stays with the GPU, as bringing it to memory can take
     // longer than drawing it. Only a program that does not wait for the blank
     // is that fast: the first picture after each blank is always shown.
+    newest = place;
     if (Graphics(thread) && time / Frame == picture_time / Frame)
     {
         Direct3DDriver::gpu_backend->Flush();
@@ -307,6 +312,7 @@ unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
         picture_time = time;
     }
     flip_done = (time / Frame + 1) * Frame;
+    early_flips = 0;
     system->Put(a[0] + 16, 0u);
     return Handled;
 }

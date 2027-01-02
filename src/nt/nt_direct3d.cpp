@@ -415,9 +415,18 @@ unsigned Direct3DDriver::Answer(Entry entry, unsigned data)
         const unsigned question = Read32(info + H::DriverInfoData::Data);
         unsigned char guid[16] = {};
         Read(info + H::DriverInfoData::Guid, guid, sizeof guid);
+        unsigned type = 0;
         if (question && H::SameGuid(guid, H::GetDriverInfo2Guid) && Read32(question + H::DriverInfo2::Magic) == H::DriverInfo2::MagicValue)
+        {
             Write32(size, Read32(question + H::DriverInfo2::Expected));
+            type = Read32(question + H::DriverInfo2::Type);
+        }
         const unsigned answer = HalGetDriverInfo(info);
+        // DirectX 8 and 9 look here, and not in the capabilities of DirectDraw,
+        // for DDCAPS2_FLIPNOVSYNC; without it each picture waits for the blank.
+        // Windows 98 does not get it: its flips always wait (HalFlip).
+        if ((type == H::DriverInfo2::GetCaps8 || type == H::DriverInfo2::GetCaps9) && Read32(question + H::Caps8::DeviceType * 4) == 1)
+            Write32(question + H::Caps8::Caps2 * 4, Read32(question + H::Caps8::Caps2 * 4) | 0x400000);
         Write32(size, outside);
         return answer;
     }

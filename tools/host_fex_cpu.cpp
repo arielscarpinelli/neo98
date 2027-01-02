@@ -294,7 +294,8 @@ class FexCpu final : public Cpu
         // Back to doubles (X87ReturnToDoubles): the process was switched by the
         // guest, the time since the guest last showed 64-bit precision, when it
         // last came back, and how many switches in a row followed soon after that.
-        bool x87_may_return = false;
+        std::atomic<bool> x87_may_return {false};
+        std::atomic<uint64_t> x87_look_after {0};    // with threads beside each other: when one looks whether doubles serve again
         uint64_t x87_below_full_since = 0, x87_returned_at = 0;
         unsigned x87_soon_again = 0;
         struct
@@ -473,6 +474,11 @@ class FexCpu final : public Cpu
             shared->pausing.wait(true);
             shared->Waiting(false);
         }
+        if (x87_rounding_stale)
+        {
+            x87_rounding_stale = false;
+            SetHostRounding((State().FCW >> 10) & 3);
+        }
         ctx->ExecuteThread(thread);
         shared->inside.fetch_sub(1);
     }
@@ -504,6 +510,9 @@ class FexCpu final : public Cpu
     // The x87 registers of this thread hold 80 bits although the process
     // still computes with doubles; the next Run switches it (Restore).
     bool x87_extended = false;
+    // Another thread took the process back to doubles: the rounding control is to
+    // go to the FPCR of this one, which only it can do.
+    bool x87_rounding_stale = false;
 
     FEXCore::Core::CPUState &State() { return thread->CurrentFrame->State; }
     uint64_t HostPageBytes() const { return 1ull << host_page_bits; }
@@ -1538,7 +1547,9 @@ class FexCpu final : public Cpu
         x87_below_full_since = 0;
         const bool soon = x87_returned_at && X87Clock() - x87_returned_at < 5000000000ull;
         x87_soon_again = soon ? x87_soon_again + 1 : 0;
+        shared->x87_look_after = X87Clock() + X87Patience();
     }
+    uint64_t X87Patience() const { return 250000000ull << std::min(x87_soon_again, 8u); }
     // The guest asked for 64-bit precision: from now on this process uses
     // 80-bit x87 values. Translated code goes, the register file changes its
     // form; saved contexts change theirs when they are restored.
@@ -1587,7 +1598,7 @@ class FexCpu final : public Cpu
             x87_below_full_since = now;
             return;
         }
-        if (now - x87_below_full_since < 250000000ull << std::min(x87_soon_again, 8u))
+        if (now - x87_below_full_since < X87Patience())
             return;
         for (auto &reg : s.mm)
             reg[0] = reg[1] = 0;
@@ -1598,6 +1609,44 @@ class FexCpu final : public Cpu
         x87_may_return = false;
         if (Debug())
             fprintf(stderr, "FEXCPU x87 back to doubles at %08x fcw=%04x\n", (unsigned)s.rip, s.FCW);
+    }
+    // The same where the threads of a process run beside each other: now and
+    // then one that could do with doubles stops the others and looks at all.
+    void X87ReturnAllToDoubles()
+    {
+        const auto needs = [](FexCpu &cpu) {
+            return cpu.x87_switch_pending || cpu.x87_extended || X87WantsFull(cpu.State().FCW) || cpu.State().AbridgedFTW;
+        };
+        if (needs(*this))
+            return;
+        const uint64_t now = X87Clock();
+        uint64_t after = shared->x87_look_after;
+        if (now < after || !shared->x87_look_after.compare_exchange_strong(after, now + X87Patience()))
+            return;
+        Pause pause(*this);
+        World world(*this);
+        if (!x87_may_return)
+            return;
+        for (auto *each : shared->threads)
+            if (needs(*each))
+            {
+                if (Debug())
+                    fprintf(stderr, "FEXCPU x87 stays at 80-bit: a thread at %08x has fcw=%04x tags=%02x\n", (unsigned)each->State().rip,
+                            each->State().FCW, each->State().AbridgedFTW);
+                return;
+            }
+        for (auto *each : shared->threads)
+        {
+            for (auto &reg : each->State().mm)
+                reg[0] = reg[1] = 0;
+            each->x87_rounding_stale = true;
+        }
+        ctx->NEO98SetX87Reduced(true);
+        ClearCode();
+        x87_returned_at = now;
+        x87_may_return = false;
+        if (Debug())
+            fprintf(stderr, "FEXCPU x87 back to doubles, %zu threads\n", shared->threads.size());
     }
     unsigned Fsw()
     {
@@ -1820,6 +1869,7 @@ class FexCpu final : public Cpu
     unsigned Save(CpuContext *context) override
     {
         auto &c = *reinterpret_cast<FexContext *>(context);
+        World world(*this);
         CopyArchitectural(c.state, State());
         c.x87_reduced = X87Reduced();
         c.fsw_shadow = fsw_shadow; c.fip = fip; c.fdp = fdp; c.fcs = fcs; c.fds = fds; c.fop = fop; c.cr0 = cr0;
@@ -1830,6 +1880,7 @@ class FexCpu final : public Cpu
     unsigned Restore(const CpuContext *context) override
     {
         const auto &c = *reinterpret_cast<const FexContext *>(context);
+        World world(*this);    // the form of the registers stays what it is
         x87_extended = false;
         CopyArchitectural(State(), c.state);
         if (c.x87_reduced && !X87Reduced())
@@ -1839,7 +1890,7 @@ class FexCpu final : public Cpu
             // Saved in 80 bits, and the process has gone back to doubles
             // since. A thread still at 64-bit precision takes it to 80 bits
             // again with its registers as they are.
-            if (shared->parallel)
+            if (shared->parallel && X87WantsFull(State().FCW))
                 x87_extended = x87_switch_pending = true;
             else if (X87WantsFull(State().FCW))
             {
@@ -2072,8 +2123,13 @@ class FexCpu final : public Cpu
                 break;
             if (x87_switch_pending)
                 X87Full();
-            else if (x87_may_return && !shared->parallel)
-                X87ReturnToDoubles();
+            else if (x87_may_return)
+            {
+                if (shared->parallel)
+                    X87ReturnAllToDoubles();
+                else
+                    X87ReturnToDoubles();
+            }
             s.NEO98Exit = 0;
             s.NEO98CycleOffset = CycleOffset();
             cpu_frame->SynchronousFaultData.FaultToTopAndGeneratedException = 0;

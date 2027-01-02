@@ -77,7 +77,7 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
             SettlePictures();
             const std::lock_guard guard(screen_lock);
             screen.mode = mode;
-            screen.start = 0;
+            screen.start = newest = 0;
             screen.width = modes[mode].width;
             screen.height = modes[mode].height;
             screen.bits = modes[mode].bits;

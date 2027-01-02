@@ -39,6 +39,7 @@ bool SystemSpace::Map(unsigned base, unsigned size, std::shared_ptr<HostMemory> 
         if (cpu->MapHost(base, size, rights, memory->bytes + offset))
             return false;
     ranges[base] = {size, std::move(memory), offset, std::vector<unsigned char>(size / 0x1000, (unsigned char)rights)};
+    state = ++states;
     return true;
 }
 void SystemSpace::Protect(unsigned base, unsigned size, unsigned rights)
@@ -57,6 +58,7 @@ bool SystemSpace::Unmap(unsigned base)
     auto found = ranges.find(base);
     if (found == ranges.end())
         return false;
+    state = ++states;
     for (auto *cpu : processors)
         cpu->Unmap(base, found->second.size);
     ranges.erase(found);
@@ -70,14 +72,18 @@ unsigned SystemSpace::MapView(unsigned size, std::shared_ptr<HostMemory> memory)
         at = (one->first + one->second.size + 0xffff) & ~0xffffu;
     return at < ViewsEnd && size <= ViewsEnd - at && Map(at, size, std::move(memory), X86::Prot::Read | X86::Prot::Write) ? at : 0;
 }
-unsigned char *SystemSpace::Host(unsigned address, unsigned size)
+unsigned char *SystemSpace::Find(unsigned address, unsigned size)
 {
+    const auto now = state.load();
     auto next = ranges.upper_bound(address);
     if (next == ranges.begin())
         return nullptr;
     auto &[start, range] = *std::prev(next);
     const unsigned at = address - start;
-    return at < range.size && size <= range.size - at ? range.memory->bytes + range.offset + at : nullptr;
+    if (at >= range.size || size > range.size - at)
+        return nullptr;
+    last = {now, start, range.size, range.memory->bytes + range.offset};
+    return last.bytes + at;
 }
 unsigned SystemSpace::Allocate(unsigned size)
 {

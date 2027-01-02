@@ -359,6 +359,9 @@ Threads:
   the same, and programs rely on it: FMOD makes a lock after the thread that
   takes it, and 3DMark03 hung or crashed at every second start.
 - FEX keeps the memory order of x86 in this mode, which costs about 3 %.
+- The x87 computes with doubles until a program asks for 64 bits of precision,
+  which takes many times as long. It goes back when no thread of the process
+  needs them any more (`X87ReturnAllToDoubles`, `tools/host_fex_cpu.cpp`).
 - `--one-thread` lets all threads take turns on one host thread, and Windows
   sees one processor. Unicorn always runs that way. It is there for old games
   and to compare.
@@ -390,8 +393,11 @@ DirectX:
   first one after each blank, and the last one when a program stops. A program
   that does not wait for the blank draws the others for nobody. One that waits
   has each of its pictures copied.
-- 3DMark2000 runs all its tests. 3DMark03 starts, and its first game test looks
-  right.
+- DirectX 8 and 9 look for DDCAPS2_FLIPNOVSYNC in the capabilities of Direct3D. A
+  program that does not want to wait for the blank need not; `HalFlip` of Windows
+  98 always waits.
+- 3DMark2000 and 3DMark03 run all their tests, and the pictures look like those on
+  Windows 98.
 - DirectSound, DirectInput and DirectShow are the original ones and need nothing
   of their own. `tools/test_nt_directx.py` plays a tone, reads keys and the
   mouse, plays a WAV, `clock.avi` and a WMA, and flips and blits with

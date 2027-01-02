@@ -247,6 +247,37 @@ void Precision(Machine &m)
     }
     Check(good, "the x87 goes over to 80 bits under the others");
 }
+void Return(Machine &m)
+{
+    // fldcw [edi] / mov edx, N / again: dec edx / jnz again / fld1 / fidiv dword [3] / fstp tbyte [esi] / int 2e
+    Put(*m.cpus[0], Code + 0xc00,
+        With({0xd9, 0x2f, 0xba, 0, 0, 0, 0, 0x4a, 0x75, 0xfd, 0xd9, 0xe8, 0xda, 0x35, 0, 0, 0, 0, 0xdb, 0x3e, 0xcd, 0x2e}, {{3, 2000000000}, {14, Data + 0x3200}}));
+    const unsigned three = 3;
+    m.cpus[0]->Write(Data + 0x3200, &three, 4);
+    const auto third = [&](const unsigned short (&words)[4], unsigned long long (&out)[4]) {
+        m.cpus[0]->Write(Data + 0x3210, words, sizeof words);
+        const bool good = m.Run([](unsigned) { return Code + 0xc00; }, [](unsigned i, Cpu &cpu) {
+            cpu.Set(Reg::Fptag, 0xffff);
+            cpu.Set(Reg::Fpsw, 0);
+            cpu.Set(Reg::Esi, Data + 0x3220 + i * 16);
+            cpu.Set(Reg::Edi, Data + 0x3210 + i * 2);
+        });
+        for (unsigned i = 0; i < 4; ++i)
+            m.cpus[0]->Read(Data + 0x3220 + i * 16, &out[i], 8);
+        return good;
+    };
+    // Near, down, up, to zero: each thread rounds its own way, by 53 bits again.
+    unsigned long long out[4];
+    bool good = third({0x27f, 0x67f, 0xa7f, 0xe7f}, out);
+    for (unsigned i = 0; i < 4; ++i)
+        if (out[i] != (i == 2 ? 0xaaaaaaaaaaaab000 : 0xaaaaaaaaaaaaa800))
+            printf("       thread %u has %016llx\n", i, out[i]), good = false;
+    Check(good, "it goes back to doubles when no thread needs more");
+    good = third({0x37f, 0x27f, 0x27f, 0x27f}, out);
+    if (out[0] != 0xaaaaaaaaaaaaaaab)
+        printf("       the thread has %016llx\n", out[0]), good = false;
+    Check(good, "it stays at 80 bits while one does");
+}
 double Seconds(Machine &m)
 {
     // Work of their own: mov ecx, N / again: imul eax, eax, 1664525 / add eax, 1013904223 / xor edx, eax / mov [esi], edx / dec ecx / jnz again
@@ -272,6 +303,7 @@ int main()
         Changes(m);
         Crooked(m);
         Precision(m);
+        Return(m);
     }
     Machine one(1), four(4);
     const double alone = Seconds(one), together = Seconds(four);
