@@ -4266,10 +4266,13 @@ bool Application::Win16KernelCall(unsigned ordinal, const Win16Frame &frame, uns
         // "push ds, pop ax", which KRNL386 takes out of a program so that AX
         // of the thunk counts. Win16PatchEntries leaves programs alone, so the
         // thunk jumps behind it: a library that calls back (OLECLI.DLL) comes
-        // with its own DS.
+        // with its own DS. The address is only looked at where there is code:
+        // Windows gives a thunk for any other value too.
         unsigned entry = procedure;
         unsigned char start[3] = {};
-        if (Read(Win16Linear(procedure >> 16, procedure & 0xffff), start, sizeof start) && start[2] == 0x90 &&
+        const unsigned linear = Win16Linear(procedure >> 16, procedure & 0xffff);
+        if (linear && (procedure & 0xffff) + sizeof start <= Win16Limit(procedure >> 16) + 1 &&
+            virtual_memory.Access(linear, sizeof start, false) && Read(linear, start, sizeof start) && start[2] == 0x90 &&
             ((start[0] == 0x1e && start[1] == 0x58) || (start[0] == 0x8c && start[1] == 0xd8)))
             entry += sizeof start;
         const unsigned char code[8] = {0xb8, (unsigned char)instance, (unsigned char)(instance >> 8),
