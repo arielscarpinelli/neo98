@@ -39,8 +39,6 @@ GAPS = {
     # The parent reaches past the screen; Windows keeps its rectangle.
     'designer': ('clip 68 96 712 561', 'clip 68 96 640 480'),
 }
-# Neo98 does not draw a minimized child window, so nobody can drag it.
-MISSING = ('minimized',)
 
 
 def scenes(lines):
@@ -53,9 +51,7 @@ def scenes(lines):
             continue
         if line in ('done', 'MEASURE_DONE'):
             continue
-        if line.startswith('minimized again '):
-            continue
-        if line.startswith(('restored ', 'client ')):
+        if line.startswith(('restored ', 'minimized again ', 'client ')):
             found[''].append(line)
         elif not found[name] or found[name][-1] != line:
             found[name].append(line)
@@ -69,8 +65,6 @@ def main():
     have = scenes(lines)
     checks = {'the program ran to its end': bool(lines) and 'done' in lines}
     for name, expected in want.items():
-        if name in MISSING:
-            continue
         got = have.get(name, [])
         if name in GAPS:
             expected = [line.replace(*GAPS[name]) for line in expected]

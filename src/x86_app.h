@@ -1583,6 +1583,7 @@ private:
     };
     MdiClient mdi_clients[MdiClientCapacity] = {};
     MdiClient *MdiRecord(unsigned hwnd, bool create);
+    static unsigned MdiTurn(unsigned child, bool back);
     unsigned MdiChildren(unsigned client, unsigned *out, unsigned capacity);
     void MdiRefreshMenu(MdiClient &);
     void MdiComposeTitle(MdiClient &);

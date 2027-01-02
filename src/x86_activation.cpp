@@ -302,6 +302,22 @@ unsigned Application::MouseActivate(unsigned hwnd, unsigned hit, unsigned messag
     const unsigned root = Win98Activation::Root(e, hwnd);
     if (!root || root == User::GetDesktopWindow() || WindowQueue(hwnd).active == hwnd)
         return 0;
+    // A press of the left button on an MDI child, or on a window in it, makes
+    // it the active child first (tools/minimized_child_fixture.c).
+    if (message == 0x201)
+    {
+        unsigned child = hwnd;
+        for (unsigned n = 0; child && !(User::ExtendedStyle(child) & 0x40) && n < User::WindowCapacity; ++n)
+            child = (User::Style(child) & 0xc0000000u) == 0x40000000u ? User::Parent(child) : 0;
+        const auto *client = child ? MdiRecord(User::Parent(child), false) : nullptr;
+        if (client && client->active != child)
+        {
+            const unsigned position[] = {child, 0, 0, 0, 0, 0, 3}; // SWP_NOSIZE|SWP_NOMOVE
+            Api("SetWindowPos", position);
+            if (state == Failed || state == Exited || !User::IsWindow(hwnd))
+                return 1;
+        }
+    }
     const unsigned word = Send(hwnd, 0x21, root, (hit & 0xffff) | (message << 16)) & 0xffff;
     const int answer = int(word) - (word & 0x8000 ? 0x10000 : 0);
     if (ActivationTrace())

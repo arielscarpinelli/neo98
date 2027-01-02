@@ -343,6 +343,11 @@ void EndTrack(bool cancel)
     if (detect)
     {
         if (!cancel && frame_commit) frame_commit(CallbackContext(frame_context, window), window, 0, 0, 0, 0, 3);
+        // A click on the caption of a minimized child window opens its
+        // system menu, as the keyboard does with the minus
+        // (tools/minimized_child_fixture.c).
+        if (!cancel)
+            if (const auto *w = Find(window); w && MinimizedChild(*w)) PostMessage(window, 0x112, 0xf100, '-');
         return;
     }
     // USER sets the place in any case. Esc puts the window back where the drag
@@ -350,6 +355,7 @@ void EndTrack(bool cancel)
     if (frame_commit)
         frame_commit(CallbackContext(frame_context, window), window, rect.left, rect.top,
                      rect.right - rect.left, rect.bottom - rect.top, kind == TrackSize ? 0u : 1u);
+    if (const auto *w = Find(window); w && !cancel && MinimizedChild(*w)) KeepMinimizedPlace(window, true);
     if (IsWindow(window)) TrackSend(window, 0x232, 0, 0); // WM_EXITSIZEMOVE
 }
 // The drag rectangle after a pointer move, with the guest's WM_SIZING/WM_MOVING
