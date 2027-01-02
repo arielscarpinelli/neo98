@@ -1731,27 +1731,120 @@ class MetalBackend final : public Gpu::Backend
         }
     }
 
+  private:
+    struct Resident;
+  public:
+    // The screen another picture stands for (ShowAs).
+    struct
+    {
+        const unsigned char *screen = nullptr, *picture = nullptr;
+        float gamma = 1;
+        void (*read)(void *) = nullptr;
+        void *context = nullptr;
+    } stand;
+    bool Stands(const unsigned char *bits) const { return bits && bits == stand.screen; }
+    bool ShowAs(const unsigned char *screen, const Surface *picture, float gamma, void (*read)(void *), void *context) override
+    {
+        if (!picture)
+        {
+            if (stand.screen == screen) stand = {};
+            return false;
+        }
+        stand = {screen, picture->bits, gamma, read, context};
+        if (CanScanout(screen)) return true;
+        stand = {};
+        return false;
+    }
+    void ReadScreen(const unsigned char *bits)
+    {
+        if (Stands(bits)) { stand.read(stand.context); return; }
+        Surface s;
+        s.bits = const_cast<unsigned char *>(bits);
+        Sync(s, false);
+    }
     bool CanScanout(const unsigned char *bits) const override
     {
-        const auto found = residents.find(bits);
+        const auto found = residents.find(Stands(bits) ? stand.picture : bits);
         if (found == residents.end()) return false;
         const Resident &r = found->second;
-        return r.linear && !r.cpu_newer && HostSurfacePixels::Bgra32(r.surface) &&
-               (r.gpu_newer || (encoder && current_target.bits == bits));
+        return r.linear && !r.cpu_newer &&
+               (r.gpu_newer || (encoder && current_target.bits == found->first));
     }
 
-    const unsigned char *ScanoutPixels(const unsigned char *bits, int width, int height)
+    // The finished picture at `bits`, or null. gpu_newer stays set: the next
+    // Lock, GDI access or screenshot still needs it written to the guest.
+    const Resident *Borrow(const unsigned char *bits)
     {
-        if (!CanScanout(bits)) return nullptr;
-        const Resident &r = residents.at(bits);
-        if (width != r.width || height != r.height) return nullptr;
+        const auto found = residents.find(bits);
+        if (found == residents.end() || !found->second.linear || found->second.cpu_newer) return nullptr;
         Flush();
         WaitIdle();
-        // Keep gpu_newer set. The next Lock, GDI access or screenshot
-        // still needs the completed image written back to the guest.
         ++pass_statistics.borrowed;
-        return static_cast<const unsigned char *>(r.linear.contents);
+        return &found->second;
     }
+    const unsigned char *ScanoutPixels(const unsigned char *bits, int width, int height)
+    {
+        if (!CanScanout(bits) || width <= 0 || height <= 0) return nullptr;
+        const bool stands = Stands(bits);
+        const Resident &known = residents.at(stands ? stand.picture : bits);
+        // Glide may draw a whole multiple of the screen; the middle of each
+        // block is the pixel of the screen (Glide::Context::PictureOfFront).
+        const int k = stands ? known.width / width : 1;
+        if (k < 1 || width * k != known.width || height * k != known.height) return nullptr;
+        const Resident &r = *Borrow(known.surface.bits);
+        const auto *picture = static_cast<const unsigned *>(r.linear.contents);
+        const size_t count = size_t(width) * size_t(height);
+        if (k > 1)
+        {
+            shown.resize(count);
+            for (int y = 0; y < height; ++y)
+            {
+                const unsigned *row = picture + size_t(y * k + k / 2) * size_t(r.width) + k / 2;
+                for (int x = 0; x < width; ++x) shown[size_t(y) * size_t(width) + size_t(x)] = row[x * k];
+            }
+            picture = shown.data();
+        }
+        // A dithered picture of 16 bits shows the colours the dither stands
+        // for, as on Linux; any other the steps of the guest's pixels.
+        const int forced = DitherOverride();
+        if (HostSurfacePixels::Screen16(r.surface) && !(forced < 0 ? r.dither : forced != 0))
+        {
+            shown.resize(count);
+            HostSurfacePixels::Steps555(picture, shown.data(), count);
+            picture = shown.data();
+        }
+        return reinterpret_cast<const unsigned char *>(stands ? Corrected(picture, count, shown) : picture);
+    }
+    // The picture that stands for the screen when it is larger than `width`:
+    // the window shows it as the program drew it.
+    const unsigned *LargeScanout(const unsigned char *bits, int &width, int &height)
+    {
+        if (!Stands(bits)) return nullptr;
+        const auto found = residents.find(stand.picture);
+        if (found == residents.end() || found->second.width <= width) return nullptr;
+        const Resident *r = Borrow(stand.picture);
+        if (!r) return nullptr;
+        width = r->width;
+        height = r->height;
+        return Corrected(static_cast<const unsigned *>(r->linear.contents), size_t(width) * size_t(height), large);
+    }
+    // The gamma of the card, as in Glide::Context::SetGamma.
+    const unsigned *Corrected(const unsigned *in, size_t count, std::vector<unsigned> &out)
+    {
+        if (stand.gamma == 1 || !(stand.gamma > 0)) return in;
+        if (curve_gamma != stand.gamma)
+        {
+            curve_gamma = stand.gamma;
+            for (unsigned x = 0; x < 256; ++x)
+                curve[x] = (unsigned char)std::min(255.0f, std::pow(x / 255.0f, 1.0f / curve_gamma) * 255.0f + 0.5f);
+        }
+        out.resize(count);
+        HostSurfacePixels::Curve(in, out.data(), count, curve);
+        return out.data();
+    }
+    std::vector<unsigned> shown, large;
+    unsigned char curve[256];
+    float curve_gamma = 0;
 
     void Sync(const Surface &s, bool will_write) override
     {
@@ -1868,6 +1961,8 @@ class MetalBackend final : public Gpu::Backend
             Flush(); batch_active = false;
             current_target = {}; current_depth = {}; has_depth = false;
         }
+        const auto standing = residents.find(stand.picture);
+        if (stand.picture && (standing == residents.end() || overlaps(standing->second.surface))) stand = {};
         for (auto it = residents.begin(); it != residents.end();)
             if (overlaps(it->second.surface)) it = residents.erase(it); else ++it;
         for (auto it = depths.begin(); it != depths.end();)
@@ -2274,7 +2369,7 @@ class MetalBackend final : public Gpu::Backend
         d.storageMode = texture_storage;
         r.linear = nil;
 #if defined(__aarch64__)
-        if (HostSurfacePixels::Bgra32(target) && device.hasUnifiedMemory && texture_storage == MTLStorageModeShared)
+        if ((HostSurfacePixels::Bgra32(target) || HostSurfacePixels::Screen16(target)) && device.hasUnifiedMemory && texture_storage == MTLStorageModeShared)
         {
             const NSUInteger row = NSUInteger(target.width) * 4;
             const NSUInteger alignment = [device minimumLinearTextureAlignmentForPixelFormat:d.pixelFormat];
@@ -2921,6 +3016,15 @@ const unsigned char *ScanoutPixels(const unsigned char *bits, int width, int hei
 {
     auto *backend = static_cast<MetalBackend *>(Install());
     return backend ? backend->ScanoutPixels(bits, width, height) : nullptr;
+}
+const unsigned *LargeScanout(const unsigned char *bits, int &width, int &height)
+{
+    auto *backend = static_cast<MetalBackend *>(Install());
+    return backend ? backend->LargeScanout(bits, width, height) : nullptr;
+}
+void ReadScanout(const unsigned char *bits)
+{
+    if (auto *backend = static_cast<MetalBackend *>(Install())) backend->ReadScreen(bits);
 }
 unsigned long long RenderPasses() { return pass_statistics.passes; }
 void LogStatistics() { pass_statistics.Log(); }

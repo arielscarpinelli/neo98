@@ -2,6 +2,9 @@
 // Transfer between Metal BGRA pixels and the guest's unchanged pixel layout.
 #pragma once
 #include "../src/gpu_backend.h"
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <cstddef>
 #include <cstring>
 #include <vector>
@@ -15,6 +18,55 @@ inline bool Bgra32(const Gpu::Surface &s)
            s.bit_count == 32 && !s.indexed && !s.bump && !s.color_key && !s.depth && !s.fourcc &&
            s.r_mask == 0xff0000 && s.g_mask == 0xff00 && s.b_mask == 0xff &&
            (s.a_mask == 0 || s.a_mask == 0xff000000);
+}
+
+// The screen at 16 bits is 5-5-5 (Win98DisplayModes::Pixel).
+inline bool Screen16(const Gpu::Surface &s)
+{
+    return s.bits && s.width > 0 && s.height > 0 && s.pitch > 0 && s.width <= s.pitch / 2 &&
+           s.bit_count == 16 && !s.indexed && !s.bump && !s.color_key && !s.depth && !s.fourcc &&
+           s.r_mask == 0x7c00 && s.g_mask == 0x3e0 && s.b_mask == 0x1f;
+}
+
+// The colours of `count` BGRA pixels after the way through 5-5-5 and back:
+// FromBgra, then Win98DisplayModes::Pixel. Written for the vectorizer.
+inline void Steps555(const unsigned *in, unsigned *out, size_t count)
+{
+    const auto *from = reinterpret_cast<const unsigned char *>(in);
+    auto *to = reinterpret_cast<unsigned char *>(out);
+    for (size_t i = 0; i < count * 4; ++i)
+    {
+        const unsigned short level = (unsigned short)((unsigned short)(from[i] * 31 + 127) / 255);
+        to[i] = (unsigned char)((unsigned short)(level * 255 + 15) / 31);
+    }
+}
+
+// `count` BGRA pixels with their colours through a table, alpha as it is.
+inline void Curve(const unsigned *in, unsigned *out, size_t count, const unsigned char (&table)[256])
+{
+    size_t i = 0;
+#if defined(__aarch64__)
+    // Sixteen bytes at a time: a lookup answers for 64 entries of the table
+    // and leaves the other bytes alone.
+    const uint8x16x4_t parts[4] = {vld1q_u8_x4(table), vld1q_u8_x4(table + 64), vld1q_u8_x4(table + 128), vld1q_u8_x4(table + 192)};
+    const uint8x16_t step = vdupq_n_u8(64), alpha = vreinterpretq_u8_u32(vdupq_n_u32(0xff000000u));
+    for (; i + 4 <= count; i += 4)
+    {
+        const uint8x16_t from = vreinterpretq_u8_u32(vld1q_u32(in + i));
+        uint8x16_t at = from, to = vqtbl4q_u8(parts[0], at);
+        for (int n = 1; n < 4; ++n)
+        {
+            at = vsubq_u8(at, step);
+            to = vqtbx4q_u8(to, parts[n], at);
+        }
+        vst1q_u32(out + i, vreinterpretq_u32_u8(vbslq_u8(alpha, from, to)));
+    }
+#endif
+    for (; i < count; ++i)
+    {
+        const unsigned c = in[i];
+        out[i] = (c & 0xff000000u) | unsigned(table[(c >> 16) & 255]) << 16 | unsigned(table[(c >> 8) & 255]) << 8 | table[c & 255];
+    }
 }
 
 // Write straight into a tightly packed BGRA buffer. A guest row may be

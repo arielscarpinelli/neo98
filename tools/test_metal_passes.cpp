@@ -112,6 +112,80 @@ static void ColorRoundTrip(Gpu::Backend &gpu)
     gpu.Release(copy.data(),copy.size());
     assert(!gpu.CanScanout(s.bits));
 }
+// A screen of 16 bits is shown from the GPU's memory too; its bytes are
+// written when somebody reads them.
+static void Screen16(Gpu::Backend &gpu)
+{
+    const int pitch = 64*2+6;
+    std::vector<unsigned char> bytes(pitch*64,0x35);
+    Gpu::Surface s;
+    s.owner=2; s.handle=14; s.bits=bytes.data(); s.pitch=pitch; s.width=s.height=64;
+    s.bit_count=16; s.r_mask=0x7c00; s.g_mask=0x3e0; s.b_mask=0x1f;
+    auto state=State();
+    auto guest=[&] { unsigned short p; memcpy(&p,bytes.data()+63*pitch+63*2,2); return unsigned(p); };
+    for (bool dither : {false,true})
+    {
+        gpu.Sync(s,true);
+        memset(bytes.data(),0x35,bytes.size());
+        state.render[26]=dither;
+        assert(gpu.Begin(s,nullptr)); Quad(gpu,state,0xff8040c3); gpu.End();
+        if (gpu.CanScanout(s.bits))
+        {
+            assert(!HostMetal::ScanoutPixels(s.bits,64,65));
+            unsigned shown;
+            const auto *view=HostMetal::ScanoutPixels(s.bits,64,64); assert(view);
+            memcpy(&shown,view+(63*64+63)*4,4);
+            // 80 40 C3 are the steps 16, 8 and 24 of 31.
+            assert((shown&0xffffff)==(dither ? 0x8040c3u : 0x8442c5u));
+            assert(guest()==0x3535);
+        }
+        gpu.Sync(s,false);
+        assert(guest()!=0x3535 && bytes[63*pitch+64*2]==0x35 && !gpu.CanScanout(s.bits));
+        if (!dither) assert(guest()==(16u<<10|8u<<5|24u));
+    }
+    gpu.Release(bytes.data(),bytes.size());
+}
+// A picture that stands for the bytes of a screen of 16 bits (Glide, OpenGL):
+// as large as the screen, or a multiple of it, with the gamma of the card.
+static void StandsForScreen(Gpu::Backend &gpu)
+{
+    Image a(21);
+    std::vector<unsigned short> screen(64*64,0x1234);
+    const auto *bits=reinterpret_cast<const unsigned char *>(screen.data());
+    static unsigned reads; reads=0;
+    auto read=[](void *to) { ++reads; *static_cast<unsigned short *>(to)=0x7fff; };
+    auto state=State();
+    assert(gpu.Begin(a.surface,nullptr)); Quad(gpu,state,0xff8040c3); gpu.End();
+    if (gpu.ShowAs(bits,&a.surface,1,read,screen.data()))
+    {
+        auto pixel=[](const void *p,int n) { return static_cast<const unsigned *>(p)[n]&0xffffff; };
+        int w=64, h=64;
+        assert(gpu.CanScanout(bits) && !HostMetal::LargeScanout(bits,w,h));
+        const auto *view=HostMetal::ScanoutPixels(bits,64,64);
+        assert(view && pixel(view,0)==0x8040c3 && pixel(view,64*64-1)==0x8040c3);
+        // Half the size: the window gets the whole picture.
+        w=h=32;
+        const auto *large=HostMetal::LargeScanout(bits,w,h);
+        assert(large && w==64 && h==64 && pixel(large,64*64-1)==0x8040c3);
+        view=HostMetal::ScanoutPixels(bits,32,32);
+        assert(view && pixel(view,32*32-1)==0x8040c3);
+        assert(!HostMetal::ScanoutPixels(bits,64,32) && !HostMetal::ScanoutPixels(bits,40,40));
+        assert(reads==0 && screen[0]==0x1234 && a.pixels[0]==0xff123456);
+        HostMetal::ReadScanout(bits);
+        assert(reads==1 && screen[0]==0x7fff);
+        assert(gpu.ShowAs(bits,&a.surface,2,read,screen.data()));
+        view=HostMetal::ScanoutPixels(bits,64,64);
+        assert(view && pixel(view,5)==0xb580df);   // sqrt(x / 255) * 255
+        // The end of it, by the front end and with the memory of the picture.
+        assert(!gpu.ShowAs(bits,nullptr,1,nullptr,nullptr) && !gpu.CanScanout(bits));
+        assert(gpu.ShowAs(bits,&a.surface,1,read,screen.data()));
+        gpu.Release(a.surface.bits,a.pixels.size()*4);
+        assert(!gpu.CanScanout(bits) && !HostMetal::ScanoutPixels(bits,64,64));
+        HostMetal::ReadScanout(bits); assert(reads==1);
+        assert(!gpu.ShowAs(bits,&a.surface,1,read,screen.data()));
+    }
+    gpu.Release(a.surface.bits,a.pixels.size()*4);
+}
 int main(int argc, char **argv)
 {
     auto *backend = HostMetal::Install(); assert(backend);
@@ -254,6 +328,6 @@ int main(int argc, char **argv)
         }
     }
     for (auto *s : {&a,&b,&tex,&z}) gpu.Release(s->surface.bits,s->pixels.size()*4);
-    if (merged) ColorRoundTrip(gpu);
+    if (merged) ColorRoundTrip(gpu), Screen16(gpu), StandsForScreen(gpu);
     printf("METAL PASSES PASS: batches, 8 stencil bits, rectangles, locks, RTT, texture versions; passes=%llu\n",HostMetal::RenderPasses());
 }

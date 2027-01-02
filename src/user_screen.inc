@@ -641,10 +641,12 @@ void PublishScreenBytes()
         MovePointer();
     }
 }
+bool RampOnPicture() { return gamma_active && !(host_gamma && gamma_curve > 0); }
 bool DeferScreenRead()
 {
     int ow = 0, oh = 0; unsigned serial = 0;
-    return host_scanout && (!gamma_active || (host_gamma && gamma_curve > 0)) && !rendering && !PointerVisible() &&
+    // PresentationPixels puts a ramp on the host's view.
+    return host_scanout && (host_scanout_view || !RampOnPicture()) && !rendering && !PointerVisible() &&
         (ScreenModeActive() || exclusive_mode || scanout_bits) && !Overlay(ow, oh, serial) &&
         host_scanout(host_scanout_context, ScanoutBits(), false);
 }
@@ -793,13 +795,25 @@ const unsigned char *PresentationPixels()
 {
     int ow = 0, oh = 0;
     unsigned serial = 0;
-    if (published_deferred && (!host_scanout || host_scanout_view) && !rendering && !gamma_active &&
-        (exclusive_mode || scanout_bits || ScreenModeActive()) && !PointerVisible() && !Overlay(ow, oh, serial) &&
-        PublishedDirect(screen_surface.width, screen_surface.height, screen_surface.depth))
+    if (published_deferred && (!host_scanout || host_scanout_view) && !rendering &&
+        (exclusive_mode || scanout_bits || ScreenModeActive()) && !PointerVisible() && !Overlay(ow, oh, serial))
     {
         const auto *bits = ScanoutBits();
-        if (host_scanout_view)
-            if (const auto *view = host_scanout_view(bits, published_width, published_height)) return view;
+        const int w = screen_surface.width, h = screen_surface.height;
+        if (host_scanout_view && (screen_surface.depth == 16 || screen_surface.depth == 32))
+            if (const auto *view = host_scanout_view(bits, w, h))
+            {
+                const bool same = w == published_width && h == published_height;
+                if (same && !gamma_active) return view;
+                // Scaled, and with the ramp, as Pixels would, without the way
+                // through the guest's bytes. The frame stays deferred: Pixels
+                // still fetches them.
+                if (same) memcpy(published_frame, view, size_t(w) * size_t(h) * 4);
+                else Modes::Publish({view, w, h, w * 4, 32}, published_frame, published_width, published_height, published_width * 4);
+                ApplyGamma();
+                return published_frame;
+            }
+        if (gamma_active || !PublishedDirect(w, h, screen_surface.depth)) return Pixels();
         const int stride = scanout_bits ? scanout_stride : screen_surface.stride;
         if (bits && stride == published_width * 4 && !(reinterpret_cast<uintptr_t>(bits) % alignof(unsigned)))
         {

@@ -40,12 +40,42 @@ int main()
     std::vector<unsigned> input(width * height);
     for (unsigned n = 0; n < input.size(); ++n)
         input[n] = ((n & 255) << 24) | (((n * 73) & 255) << 16) | (((n * 59) & 255) << 8) | ((n * 13) & 255);
+    {
+        unsigned char table[256];
+        for (unsigned v=0; v<256; ++v) table[v]=(unsigned char)(v*v/255+((v*37)&1));
+        for (size_t count : {size_t(0),size_t(3),size_t(4),size_t(5),input.size()})
+        {
+            std::vector<unsigned> curved(count+1,0x11223344);
+            HostSurfacePixels::Curve(input.data(),curved.data(),count,table);
+            assert(curved[count]==0x11223344);
+            for (size_t i=0; i<count; ++i)
+            {
+                const unsigned c=input[i];
+                assert(curved[i]==((c&0xff000000u)|unsigned(table[c>>16&255])<<16|unsigned(table[c>>8&255])<<8|table[c&255]));
+            }
+        }
+    }
     for (const auto &f : formats) {
         Gpu::Surface s; s.width=width; s.height=height; s.pitch=width * (f.bits / 8) + 7;
         s.bit_count=f.bits; s.r_mask=f.r; s.g_mask=f.g; s.b_mask=f.b; s.a_mask=f.a;
         std::vector<unsigned char> got(s.pitch * height + 2, 0xa5), expected=got;
         s.bits=got.data()+1; HostSurfacePixels::FromBgra(s,input.data());
         s.bits=expected.data()+1; Reference(s,input.data()); assert(got==expected);
+        assert(HostSurfacePixels::Screen16(s)==(f.bits==16 && f.r==0x7c00));
+        if (HostSurfacePixels::Screen16(s))
+        {
+            // The steps the monitor shows without the way through the guest.
+            std::vector<unsigned> steps(input.size()+1,0x11223344);
+            HostSurfacePixels::Steps555(input.data(),steps.data(),input.size());
+            assert(steps.back()==0x11223344);
+            auto shown=[](unsigned level) { return (level*255+15)/31; };   // Win98DisplayModes::Pixel
+            for (int y=0; y<height; ++y) for (int x=0; x<width; ++x)
+            {
+                const auto *p=s.bits+y*s.pitch+x*2;
+                const unsigned v=p[0]|unsigned(p[1])<<8;
+                assert((steps[y*width+x]&0xffffff)==(shown(v>>10&31)<<16|shown(v>>5&31)<<8|shown(v&31)));
+            }
+        }
         const bool standard = f.bits==32 && f.r==0xff0000 && f.g==0xff00 && f.b==0xff;
         assert(HostSurfacePixels::Bgra32(s)==standard);
         if (standard)

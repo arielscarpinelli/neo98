@@ -2303,11 +2303,8 @@ int main(int real_argc, char **real_argv)
 #if defined(__APPLE__) && defined(__aarch64__)
     if (gpu_backend)
         User::SetHostScanoutProvider(gpu_backend, [](void *context, const unsigned char *bits, bool read) {
-            auto *gpu = static_cast<Gpu::Backend *>(context);
-            if (!read) return gpu->CanScanout(bits);
-            Gpu::Surface s;
-            s.bits = const_cast<unsigned char *>(bits);
-            gpu->Sync(s, false);
+            if (!read) return static_cast<Gpu::Backend *>(context)->CanScanout(bits);
+            HostMetal::ReadScanout(bits);
             return true;
         }, HostMetal::ScanoutPixels);
 #endif
@@ -6917,6 +6914,16 @@ int main(int real_argc, char **real_argv)
                 int width = 0, height = 0;
                 unsigned serial = 0;
                 const unsigned *full = User::Overlay(width, height, serial);
+#if defined(__APPLE__) && defined(__aarch64__)
+                // Glide draws for the window: its picture comes from the GPU.
+                static unsigned large_serial = 0;
+                if (!full && !text_view) {
+                    int depth = 0;
+                    User::ScreenMode(width, height, depth);
+                    full = HostMetal::LargeScanout(User::ScanoutBits(), width, height);
+                    if (full) serial = ~++large_serial;
+                }
+#endif
                 if (full && width > 0 && height > 0) {
                     if (!overlay || width != overlay_width || height != overlay_height) {
                         if (overlay) SDL_DestroyTexture(overlay);

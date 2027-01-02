@@ -181,7 +181,7 @@ class GlideHost final : public Glide::Host
         User::SetScanout(screen, width * 2, true);
         // A pointer or a ramp of Windows that is no gamma curve is on the
         // picture: only the copy has it.
-        if (!User::DeferScreenRead())
+        if (User::RampOnPicture() || !User::DeferScreenRead())
         {
             gpu->ShowAs(screen, nullptr, 1, nullptr, nullptr);
             state.direct = false;
