@@ -122,6 +122,14 @@ void Kernel::StartRegistry()
         for (const char16_t *kind : {u"wave", u"midi"})
             drivers->SetValue(kind, 1, text_of(u"neosound.drv"));
     }
+    if (OpenGLThere())
+    {
+        const auto driver = make({u"MACHINE", u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion", u"OpenGLDrivers", u"NeoXP"});
+        driver->SetValue(u"Dll", 1, text_of(u"neogl32.dll"));
+        driver->SetValue(u"Version", 4, {2, 0, 0, 0});
+        driver->SetValue(u"DriverVersion", 4, {0, 0, 1, 0});
+        driver->SetValue(u"Flags", 4, {1, 0, 0, 0});    // it looks after pixel formats itself
+    }
     DescribeDevices(there, network);
     const auto session = make({u"MACHINE", u"SYSTEM", u"CurrentControlSet", u"Control", u"Session Manager"});
     const unsigned timeout = 2592000;    // the default of Windows XP, in seconds

@@ -284,7 +284,7 @@ class OpenGLGuest final : public OpenGL::Guest
         unsigned &slot = strings[name - 0x1f00];
         if (!slot)
         {
-            static const char *const texts[] = {"NEO98", "NEO98 ICD", "1.1.0", "GL_EXT_bgra GL_EXT_compiled_vertex_array GL_ARB_multitexture GL_EXT_packed_pixels"};
+            static const char *const texts[] = {OpenGL::Vendor, "NEO98 ICD", OpenGL::Version, OpenGL::ExtensionNames};
             char renderer[160];
             const char *text = texts[name - 0x1f00];
             if (name == 0x1f01 && Application::gpu_backend)

@@ -107,6 +107,12 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
     Log(std::string(device.begin(), device.end()) + text);
     return InvalidDeviceRequest;
 }
+void Kernel::Ramp(std::vector<unsigned> &pixels) const
+{
+    if (ramp_set)
+        for (auto &point : pixels)
+            point = red_ramp[point >> 16 & 255] | green_ramp[point >> 8 & 255] | blue_ramp[point & 255];
+}
 bool Kernel::CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned &height) const
 {
     Screen now;
@@ -117,6 +123,7 @@ bool Kernel::CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned
         {
             pixels = shown_picture;
             width = now.width, height = now.height;
+            Ramp(pixels);
             return true;
         }
     }
@@ -137,34 +144,26 @@ bool Kernel::CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned
                 to[x] = (color >> 11) * 255 / 31 << 16 | (color >> 5 & 63) * 255 / 63 << 8 | (color & 31) * 255 / 31;
             }
     }
+    const std::lock_guard guard(screen_lock);
+    Ramp(pixels);
     return true;
 }
 bool Kernel::SaveScreen(const std::string &path) const
 {
-    if (!screen.memory || !screen.width)
+    std::vector<unsigned> pixels;
+    unsigned width, height;
+    if (!CopyScreen(pixels, width, height))
         return false;
     // A bitmap file of 24 bits, from the last row up.
-    const unsigned row = (screen.width * 3 + 3) & ~3u, size = row * screen.height;
+    const unsigned row = (width * 3 + 3) & ~3u, size = row * height;
     unsigned char head[54] = {'B', 'M'};
-    const unsigned total = 54 + size, fields[] = {54, 40, screen.width, screen.height, 0x00180001, 0, size};
+    const unsigned total = 54 + size, fields[] = {54, 40, width, height, 0x00180001, 0, size};
     memcpy(head + 2, &total, 4);
     memcpy(head + 10, fields, sizeof fields);
     std::vector<unsigned char> rows(size);
-    for (unsigned y = 0; y < screen.height; ++y)
-        for (unsigned x = 0; x < screen.width; ++x)
-        {
-            const unsigned char *from = screen.memory->bytes + screen.start + y * screen.stride + x * screen.bits / 8;
-            unsigned char *to = &rows[(screen.height - 1 - y) * row + x * 3];
-            if (screen.bits == 32)
-                memcpy(to, from, 3);
-            else
-            {
-                const unsigned color = from[0] | from[1] << 8;
-                to[0] = (unsigned char)((color & 31) * 255 / 31);
-                to[1] = (unsigned char)((color >> 5 & 63) * 255 / 63);
-                to[2] = (unsigned char)((color >> 11) * 255 / 31);
-            }
-        }
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x)
+            memcpy(&rows[(height - 1 - y) * row + x * 3], &pixels[size_t(y) * width + x], 3);
     std::ofstream file(path, std::ios::binary);
     file.write(reinterpret_cast<const char *>(head), sizeof head);
     file.write(reinterpret_cast<const char *>(rows.data()), std::streamsize(rows.size()));

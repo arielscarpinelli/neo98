@@ -25,6 +25,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+namespace OpenGL { struct Picture; }
 namespace Nt
 {
 struct Thread;
@@ -506,11 +507,18 @@ class Kernel
     std::shared_ptr<Direct3DDriver::Shared> direct3d;
     std::unordered_map<unsigned, std::shared_ptr<Direct3DDriver>> graphics;    // by process
     void SleepUntil(Thread &thread, unsigned long long time);
+    // OpenGL: nt_opengl.cpp.
+    bool OpenGLThere();
+    ObjectRef NewOpenGLProgram();
+    unsigned OpenGLControl(Thread &thread, const ObjectRef &program, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
+    void ShowOpenGL(const OpenGL::Picture &picture);
+    unsigned XDrvEscape(Thread &, const unsigned *), XDrvSetGammaRamp(Thread &, const unsigned *), XDrvEnableDevice(Thread &, const unsigned *);
+    std::function<void()> unshown;    // shows the last picture of OpenGL, which came too soon after another
     unsigned XDrvEnableDriver(Thread &, const unsigned *), XDrvGetDirectDrawInfo(Thread &, const unsigned *), XDrvEnableDirectDraw(Thread &, const unsigned *),
         XDrvDisableDirectDraw(Thread &, const unsigned *), XDdGetDriverInfo(Thread &, const unsigned *), XDdWaitForVerticalBlank(Thread &, const unsigned *),
         XDdCanCreateSurface(Thread &, const unsigned *), XDdMapMemory(Thread &, const unsigned *), XDdFlip(Thread &, const unsigned *),
         XDdLock(Thread &, const unsigned *), XDdGetFlipStatus(Thread &, const unsigned *);
-    unsigned driver_entry = 0, display_table = 0;
+    unsigned driver_entry = 0, device_entry = 0, display_table = 0;
     std::vector<unsigned> display_calls;
     unsigned long long flip_done = 0;    // when the last flip is seen
     unsigned early_flips = 0;            // asked for since then, and refused
@@ -673,6 +681,9 @@ unsigned ListProcesses(const unsigned *);
         unsigned start = 0;    // where in the memory the picture begins
     } screen;
     std::vector<unsigned> shown_picture;    // what the monitor shows when it came straight from the GPU
+    unsigned red_ramp[256], green_ramp[256], blue_ramp[256];    // of the monitor, each in its place of a point
+    bool ramp_set = false;
+    void Ramp(std::vector<unsigned> &pixels) const;
     mutable std::mutex screen_lock;      // for its size and its memory; the points themselves may change while they are read
     std::mutex inbox_lock;
     std::condition_variable inbox_filled;

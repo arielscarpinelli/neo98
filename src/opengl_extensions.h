@@ -5,6 +5,9 @@ namespace OpenGL
 {
 constexpr unsigned LockArraysEntry = 512, UnlockArraysEntry = 513;
 constexpr unsigned ActiveTextureEntry = 515, ClientActiveTextureEntry = 516, MultiTexCoordBase = 768;
+// What glGetString answers, but for the name of the renderer.
+constexpr const char *Vendor = "NEO98", *Version = "1.1.0",
+    *ExtensionNames = "GL_EXT_bgra GL_EXT_compiled_vertex_array GL_ARB_multitexture GL_EXT_packed_pixels";
 struct Extension { const char *name; unsigned entry, words, legacy; };
 constexpr Extension Extensions[] = {
     {"glLockArraysEXT", LockArraysEntry, 2, ~0u},

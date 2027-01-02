@@ -1315,6 +1315,12 @@ unsigned Kernel::NtDeviceIoControlFile(Thread &thread, const unsigned *a)
         object->name == u"\\Device\\Card")
         return NetworkControl(thread, object, a);
     unsigned returned = 0;
+    if (object->name == u"\\Device\\NeoOpenGL")
+    {
+        const unsigned status = OpenGLControl(thread, object, a[5], a[6], a[7], a[8], a[9], returned);
+        const unsigned result[2] = {status, returned};
+        return memory->Put(a[4], result) ? status : unsigned(AccessViolation);
+    }
     const auto input = std::dynamic_pointer_cast<InputDevice>(object);
     const unsigned status = input ? InputControl(*input, a[5], a[8], a[9], returned)
                             : object->name == u"\\Device\\NeoSound" ? SoundControl(*object, a[5], a[6], a[7], a[8], a[9], returned)

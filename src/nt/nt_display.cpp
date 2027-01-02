@@ -47,6 +47,7 @@ unsigned Kernel::DisplayEntry(unsigned original)
 unsigned Kernel::XDrvEnableDriver(Thread &thread, const unsigned *a)
 {
     // (version, bytes, DRVENABLEDATA: version, count, functions)
+    constexpr unsigned More = 5;
     const unsigned back = Get(Reg::Eip), data = a[2];
     no_result = true;
     CallGuest(thread, driver_entry, {a[0], a[1], a[2]}, [this, back, data](unsigned good) {
@@ -54,22 +55,59 @@ unsigned Kernel::XDrvEnableDriver(Thread &thread, const unsigned *a)
         if (good && !display_table)
         {
             MakeDisplayCalls();
-            display_table = system->Allocate((count + 3) * 8);
+            display_table = system->Allocate((count + More) * 8);
             memcpy(system->Host(display_table, count * 8), system->Host(table, count * 8), count * 8);
-            const unsigned more[6] = {60, Stub({"DrvEnableDirectDraw", &Kernel::XDrvEnableDirectDraw, 4}),
-                                      61, Stub({"DrvDisableDirectDraw", &Kernel::XDrvDisableDirectDraw, 1}),
-                                      59, Stub({"DrvGetDirectDrawInfo", &Kernel::XDrvGetDirectDrawInfo, 6})};
+            const unsigned more[More * 2] = {60, Stub({"DrvEnableDirectDraw", &Kernel::XDrvEnableDirectDraw, 4}),
+                                                61, Stub({"DrvDisableDirectDraw", &Kernel::XDrvDisableDirectDraw, 1}),
+                                                59, Stub({"DrvGetDirectDrawInfo", &Kernel::XDrvGetDirectDrawInfo, 6}),
+                                                24, Stub({"DrvEscape", &Kernel::XDrvEscape, 6}),
+                                                67, Stub({"DrvIcmSetDeviceGammaRamp", &Kernel::XDrvSetGammaRamp, 3})};
             system->Put(display_table + count * 8, more);
+            for (unsigned i = 0; i < count; ++i)
+                if (!system->Get<unsigned>(display_table + i * 8))
+                {
+                    device_entry = system->Get<unsigned>(display_table + i * 8 + 4);
+                    system->Put(display_table + i * 8 + 4, Stub({"DrvEnablePDEV", &Kernel::XDrvEnableDevice, 11}));
+                }
         }
         if (good)
         {
-            system->Put(data + 4, count + 3);
+            system->Put(data + 4, count + More);
             system->Put(data + 8, display_table);
         }
         Set(Reg::Eip, back);
         Set(Reg::Eax, good);
     });
     return 0;
+}
+unsigned Kernel::XDrvEnableDevice(Thread &thread, const unsigned *a)
+{
+    // The eighth argument is a DEVINFO: FRAMEBUF.DLL says nothing of a ramp.
+    constexpr unsigned MoreCapabilities = 296, GammaRamp = 0x10;    // flGraphicsCaps2, GCAPS2_CHANGEGAMMARAMP
+    const unsigned back = Get(Reg::Eip), size = a[6], information = a[7];
+    no_result = true;
+    CallGuest(thread, device_entry, {a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]}, [this, back, size, information](unsigned device) {
+        if (device && size >= MoreCapabilities + 4)
+            system->Put(information + MoreCapabilities, system->Get<unsigned>(information + MoreCapabilities) | GammaRamp);
+        Set(Reg::Eip, back);
+        Set(Reg::Eax, device);
+    });
+    return 0;
+}
+unsigned Kernel::XDrvSetGammaRamp(Thread &, const unsigned *a)
+{
+    // (device, kind: 1 for 256 words each of red, green and blue, ramp)
+    const auto *ramp = reinterpret_cast<const unsigned short *>(system->Host(a[2], 3 * 256 * 2));
+    if (a[1] != 1 || !ramp)
+        return 0;
+    const std::lock_guard guard(screen_lock);
+    ramp_set = false;
+    for (unsigned i = 0; i < 256; ++i)
+    {
+        red_ramp[i] = unsigned(ramp[i] >> 8) << 16, green_ramp[i] = unsigned(ramp[256 + i] >> 8) << 8, blue_ramp[i] = ramp[512 + i] >> 8;
+        ramp_set = ramp_set || (red_ramp[i] | green_ramp[i] | blue_ramp[i]) != i * 0x10101;
+    }
+    return 1;
 }
 unsigned Kernel::XDrvGetDirectDrawInfo(Thread &thread, const unsigned *a)
 {
@@ -285,6 +323,8 @@ void Kernel::SettlePictures()
 {
     if (unseen.empty())
         return;
+    if (const auto last = std::exchange(unshown, nullptr))
+        last();
     const auto places = std::exchange(unseen, {});
     for (const unsigned place : places)
         FetchPicture(place);

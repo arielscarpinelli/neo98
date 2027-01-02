@@ -49,7 +49,8 @@ def build_runner(env, window=False):
     fex = native_app.process_engine() == 'fex'
     library = ROOT / 'build/unicorn-host/lib' / ('libunicorn.2.dylib' if sys.platform == 'darwin' else 'libunicorn.so.2')
     sources = [ROOT / ('tools/nt_window.cpp' if window else 'tools/nt_run.cpp'), *sorted((ROOT / 'src/nt').glob('*.cpp')), ROOT / 'src/x86_cpu.cpp',
-               ROOT / 'src/x86_cpu_unicorn.cpp', *(ROOT / 'src' / f'{part}.cpp' for part in ('sound_mixer', 'sound_synth', 'sound_microphone', 'pc_speaker')), ROOT / 'src/x86_address_space.cpp']
+               ROOT / 'src/x86_cpu_unicorn.cpp', *(ROOT / 'src' / f'{part}.cpp' for part in ('sound_mixer', 'sound_synth', 'sound_microphone', 'pc_speaker')), ROOT / 'src/x86_address_space.cpp',
+               ROOT / 'src/opengl_context.cpp']
     flags, extra = ['-std=c++20', '-O2', '-g'], []
     frameworks = []
     graphics = []    # the GPU: Metal here, Vulkan elsewhere unless NEO98_WITH_VULKAN=0

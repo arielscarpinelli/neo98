@@ -209,6 +209,11 @@ unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, un
         const unsigned opened[2] = {Success, 1};
         return memory->Put(block, opened) && memory->Put(out, NewHandle(NewSoundStream(), access)) ? Success : AccessViolation;
     }
+    if (DeviceName(name) == u"\\DEVICE\\NEOOPENGL")
+    {
+        const unsigned opened[2] = {Success, 1};
+        return memory->Put(block, opened) && memory->Put(out, NewHandle(NewOpenGLProgram(), access)) ? Success : AccessViolation;
+    }
     bool exists, parent;
     const std::string path = HostPath(name, exists, parent);
     // A device that is not there, like those of NETBT.SYS.

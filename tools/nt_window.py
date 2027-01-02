@@ -28,7 +28,7 @@ def main():
     if not (options.disk / 'WINDOWS/system32/config/neoxp.registry').is_file():
         raise SystemExit(f'{options.disk} holds no installed Windows')
     runner = test_nt_probe.build_runner(neo98.tool_environment(), window=True)
-    nt_build.sound_driver(options.disk, test_nt_probe.tool, runner.parent)
+    nt_build.drivers(options.disk, test_nt_probe.tool, runner.parent)
     log = options.disk.parent / 'window.log'
     with open(log, 'w') as file:
         done = subprocess.run([str(runner), *(['--events', str(options.events)] if options.events else []), str(options.disk)],

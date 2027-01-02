@@ -85,6 +85,7 @@ void Kernel::MakeNames()
     link(u"\\DosDevices", u"\\??");
     link(u"\\??\\C:", u"\\Device\\HarddiskVolume1");
     link(u"\\??\\NeoSound", u"\\Device\\NeoSound");
+    link(u"\\??\\NeoOpenGL", u"\\Device\\NeoOpenGL");
     link(u"\\SystemRoot", u"\\Device\\HarddiskVolume1\\WINDOWS");
     StartSecurity();
 }

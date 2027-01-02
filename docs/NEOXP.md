@@ -401,16 +401,40 @@ DirectX:
   98 always waits.
 - 3DMark2000 and 3DMark03 run all their tests, and the pictures look like those on
   Windows 98.
+- The ramp of the monitor (`SetDeviceGammaRamp`) is put on the picture on its way to
+  the window; the memory of the screen does not have it.
 - DirectSound, DirectInput and DirectShow are the original ones and need nothing
   of their own. `tools/test_nt_directx.py` plays a tone, reads keys and the
   mouse, plays a WAV, `clock.avi` and a WMA, and flips and blits with
   DirectDraw. With one thread it can fail on a busy machine: the tone breaks. It needs an installed Windows.
+
+OpenGL:
+
+- OPENGL32.DLL is the original one. The display driver names an installable client
+  driver (`DrvEscape`), the registry its file, and NEOGL32.DLL
+  (`tools/nt_opengl_driver.cpp`) is loaded into the program. `tools/nt_window.py` puts
+  it on the disk, like the driver for sound.
+- That one draws nothing. Calls that need no answer wait in a list of the thread, and
+  the next one that does takes them along to `\Device\NeoOpenGL`
+  (`src/nt/nt_opengl.cpp`), where they end in the contexts of Neo98
+  (`src/opengl_context.cpp`): OpenGL 1.1 with multitexture, compiled vertex arrays
+  and packed pixels.
+- A window gets its picture through GDI, so windows above it stay. One that covers the
+  screen, without a pointer, writes to the screen itself, and then pictures the
+  monitor never shows stay with the GPU.
+- There is one picture for each blank of the screen. `NEO98_UNCAPPED=1` leaves the
+  wait out, and `NEO98_NO_OPENGL=1` the driver: programs then get the software of
+  OPENGL32.DLL.
+- The demo of Quake III Arena runs in a window and on the whole screen.
 
 Left out, and needed later:
 
 - Recording, the volume control of the tray (there is no mixer device), and the
   instruments of GM.DLS: notes are played by the plain voices of Neo98.
 - DirectSound mixes about 250 ms ahead, as it does over any driver of WINMM.DLL.
+- OpenGL: the extensions newer games ask for (compressed textures, cube maps, vertex
+  buffers, programs for vertices and fragments), which Riddick needs, and
+  `WGL_EXT_swap_control`. Glide is not there yet.
 - Overlays and video ports of DirectDraw; shader model 3 of Direct3D. On Linux
   NeoXP builds with the Vulkan backend of Neo98, but was not run with it yet.
 - Joysticks, and recording through DirectShow.

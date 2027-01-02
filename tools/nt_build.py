@@ -26,7 +26,7 @@ def build(source, target, tool, out, subsystem='windows', library=False):
     """The import libraries come from the declarations in nt_gui.h."""
     libraries = []
     text = (ROOT / 'tools/nt_gui.h').read_text()
-    for name_of_library in ('NTDLL', 'KERNEL32', 'USER32', 'GDI32', 'NETAPI32', 'ADVAPI32', 'WINMM', 'WS2_32', 'SETUPAPI', 'DSOUND', 'DDRAW', 'DINPUT8', 'OLE32'):
+    for name_of_library in ('NTDLL', 'KERNEL32', 'USER32', 'GDI32', 'NETAPI32', 'ADVAPI32', 'WINMM', 'WS2_32', 'SETUPAPI', 'DSOUND', 'DDRAW', 'DINPUT8', 'OLE32', 'OPENGL32'):
         lines = [f'LIBRARY {name_of_library}.dll', 'EXPORTS']
         for name, arguments in re.findall(rf'^{name_of_library} .*?STD (\w+)\((.*)\);', text, re.M):
             lines.append(f"    {name}@{0 if arguments == 'void' else 4 * (arguments.count(',') + 1)}")
@@ -38,7 +38,9 @@ def build(source, target, tool, out, subsystem='windows', library=False):
         libraries.append(str(made))
     compiled = out / (source.stem + '.obj')
     subprocess.run([tool('clang', 'llvm'), '--target=i686-pc-windows-msvc', '-march=pentium3', '-O1', '-ffreestanding', '-fno-builtin',
-                    '-mno-stack-arg-probe', '-fno-stack-protector', '-fshort-wchar', '-Wall', '-c', str(source), '-o', str(compiled)], check=True)
+                    '-mno-stack-arg-probe', '-fno-stack-protector', '-fshort-wchar', '-Wall',
+                    *(['-std=c++20', '-fno-exceptions', '-fno-rtti', '-Xclang', '-fno-threadsafe-statics'] if source.suffix == '.cpp' else []),
+                    '-c', str(source), '-o', str(compiled)], check=True)
     # A library can be moved; a program of the tests stays where it is linked.
     place = ['/dll'] if library else ['/fixed', '/base:0x400000']
     subprocess.run([tool('lld-link', 'lld'), '/nologo', f'/subsystem:{subsystem},5.01', '/entry:Main', '/nodefaultlib', '/safeseh:no',
@@ -87,3 +89,9 @@ def pyramids(disk, tool, out):
 def sound_driver(disk, tool, out):
     """Puts the driver of the sound card on a disk; the kernel finds it there."""
     build(ROOT / 'tools/nt_sound_driver.c', disk / 'WINDOWS/system32/neosound.drv', tool, out, library=True)
+
+
+def drivers(disk, tool, out):
+    """Puts the drivers that live in programs on a disk: sound and OpenGL."""
+    sound_driver(disk, tool, out)
+    build(ROOT / 'tools/nt_opengl_driver.cpp', disk / 'WINDOWS/system32/neogl32.dll', tool, out, library=True)

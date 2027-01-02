@@ -2,7 +2,11 @@
 // What the small test programs of NeoXP use of Windows. The import libraries
 // are made from these lines (tools/test_nt_gui.py).
 typedef void *HANDLE;
+#ifdef __cplusplus
+typedef wchar_t WCHAR;
+#else
 typedef unsigned short WCHAR;
+#endif
 typedef struct { long left, top, right, bottom; } RECT;
 typedef struct { HANDLE window; unsigned message, wide, l, time; long x, y; } MSG;
 typedef struct { unsigned size, style; void *procedure; int extra, window_extra; HANDLE instance, icon, cursor, brush; const WCHAR *menu, *name; HANDLE small; } WNDCLASSEXW;
@@ -25,6 +29,7 @@ typedef struct { unsigned length; HANDLE root; UNICODE_STRING *name; unsigned at
 #define DDRAW API
 #define DINPUT8 API
 #define OLE32 API
+#define OPENGL32 API
 #define STD __stdcall
 NTDLL int STD NtCreateEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *, unsigned, int);
 NTDLL int STD NtOpenEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *);
@@ -65,6 +70,9 @@ KERNEL32 void STD InitializeCriticalSection(void *);
 KERNEL32 void STD EnterCriticalSection(void *);
 KERNEL32 void STD LeaveCriticalSection(void *);
 KERNEL32 void STD DeleteCriticalSection(void *);
+KERNEL32 unsigned STD TlsAlloc(void);
+KERNEL32 void *STD TlsGetValue(unsigned);
+KERNEL32 int STD TlsSetValue(unsigned, void *);
 KERNEL32 HANDLE STD GetProcessHeap(void);
 KERNEL32 void *STD HeapAlloc(HANDLE, unsigned, unsigned);
 KERNEL32 int STD HeapFree(HANDLE, unsigned, void *);
@@ -97,8 +105,48 @@ USER32 void STD PostQuitMessage(int);
 USER32 unsigned STD SetTimer(HANDLE, unsigned, unsigned, void *);
 GDI32 HANDLE STD CreateFontW(int, int, int, int, int, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, const WCHAR *);
 GDI32 HANDLE STD SelectObject(HANDLE, HANDLE);
+USER32 int STD ClientToScreen(HANDLE, void *);
+USER32 int STD IsWindow(HANDLE);
+USER32 int STD IsWindowVisible(HANDLE);
+USER32 int STD GetCursorInfo(void *);
+USER32 HANDLE STD WindowFromDC(HANDLE);
+USER32 int STD GetSystemMetrics(int);
+USER32 HANDLE STD GetDC(HANDLE);
+USER32 int STD ReleaseDC(HANDLE, HANDLE);
+GDI32 int STD DeleteObject(HANDLE);
+GDI32 int STD DeleteDC(HANDLE);
+GDI32 HANDLE STD CreateCompatibleDC(HANDLE);
+GDI32 HANDLE STD CreateDIBSection(HANDLE, const void *, unsigned, void **, HANDLE, unsigned);
+GDI32 int STD GetClipBox(HANDLE, RECT *);
+GDI32 int STD GdiFlush(void);
+GDI32 int STD BitBlt(HANDLE, int, int, int, int, HANDLE, int, int, unsigned);
+USER32 int STD DestroyWindow(HANDLE);
+USER32 int STD ShowCursor(int);
+USER32 int STD ChangeDisplaySettingsW(void *, unsigned);
+GDI32 int STD ChoosePixelFormat(HANDLE, const void *);
+GDI32 int STD SetPixelFormat(HANDLE, int, const void *);
+GDI32 int STD SwapBuffers(HANDLE);
+GDI32 int STD SetDeviceGammaRamp(HANDLE, const void *);
+GDI32 unsigned STD GetPixel(HANDLE, int, int);
 GDI32 int STD SetBkColor(HANDLE, unsigned);
 GDI32 int STD TextOutW(HANDLE, int, int, const WCHAR *, int);
+OPENGL32 HANDLE STD wglCreateContext(HANDLE);
+OPENGL32 int STD wglDeleteContext(HANDLE);
+OPENGL32 int STD wglMakeCurrent(HANDLE, HANDLE);
+OPENGL32 void *STD wglGetProcAddress(const char *);
+OPENGL32 const char *STD glGetString(unsigned);
+OPENGL32 unsigned STD glGetError(void);
+OPENGL32 void STD glViewport(int, int, int, int);
+OPENGL32 void STD glClearColor(float, float, float, float);
+OPENGL32 void STD glClear(unsigned);
+OPENGL32 void STD glBegin(unsigned);
+OPENGL32 void STD glEnd(void);
+OPENGL32 void STD glColor3f(float, float, float);
+OPENGL32 void STD glVertex2f(float, float);
+OPENGL32 void STD glEnableClientState(unsigned);
+OPENGL32 void STD glVertexPointer(int, unsigned, int, const void *);
+OPENGL32 void STD glDrawArrays(unsigned, int, int);
+OPENGL32 void STD glReadPixels(int, int, int, int, unsigned, unsigned, void *);
 WINMM int STD DriverCallback(unsigned, unsigned, HANDLE, unsigned, unsigned, unsigned, unsigned);
 WINMM int STD DefDriverProc(unsigned, HANDLE, unsigned, int, int);
 WINMM unsigned STD waveOutGetNumDevs(void);
