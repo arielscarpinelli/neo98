@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vector>
 namespace X86
 {
 namespace H = Win98DDHal;
@@ -71,11 +72,12 @@ using Direct3DState::TextureFormatCount;
 using Direct3DState::ZFormatCount;
 using Direct3DState::texture_formats;
 using Direct3DState::z_formats;
+constexpr unsigned SparseRead = 4096;    // bytes of a stream that are read at once for a few vertices of it
 constexpr unsigned SurfaceDescSize = 0x6c, SurfaceDescFlags = 0x1 | 0x1000;   // DDSD_CAPS | DDSD_PIXELFORMAT
 
 // The format list of the DirectX 8 and 9 runtime: a D3DFORMAT and what the
 // driver does with it; every texture format of the DX7 list is here, and the
-// three Z formats. The formats of the display (5-5-5 at sixteen bits) carry
+// Z formats. The formats of the display (5-5-5 at sixteen bits) carry
 // DISPLAYMODE and 3DACCELERATION; D3D9 0x42bd5e drops the whole list when a
 // format has the second without the first.
 struct D3DFormat
@@ -107,6 +109,7 @@ const D3DFormat d3d_formats[] = {
     {80, Op::ZStencil | Op::ZStencilAnyColor},   // D16
     {71, Op::ZStencil | Op::ZStencilAnyColor},   // D32
     {75, Op::ZStencil | Op::ZStencilAnyColor},   // D24S8
+    {77, Op::ZStencil | Op::ZStencilAnyColor},   // D24X8, which 3DMark05 opens its device with
     // Last: only for a backend with Backend::SignedByteTextures.
     {63, Op::Texture | Op::BumpMap},                                        // Q8W8V8U8
 };
@@ -180,7 +183,9 @@ bool DriverFormat(const Format &f, int display_depth, bool compressed)
     // opens its device with this Z buffer). The rasterizer uses
     // the masks when synchronizing packed depth and stencil bytes.
     constexpr Format runtime_d24s8 = {H::PixelFormat::ZBuffer | H::PixelFormat::StencilBuffer, 32, 8, 0xffffff00u, 0x000000ffu, 0};
-    return SameFormat(f, runtime_d24s8);
+    // D3DFMT_D24X8 is the same without the stencil.
+    constexpr Format runtime_d24x8 = {H::PixelFormat::ZBuffer, 32, 0, 0xffffff00u, 0, 0};
+    return SameFormat(f, runtime_d24s8) || SameFormat(f, runtime_d24x8);
 }
 // The pitch this driver gives a surface: whole pixels, sixteen-byte rows.
 unsigned DriverPitch(unsigned width, unsigned bits) { return (width * ((bits + 7) / 8) + 15) & ~15u; }
@@ -330,6 +335,11 @@ struct Application::DirectDrawHal
     // Scratch for the vertices of one DirectX 8 draw out of a stream.
     unsigned char *stream_vertices = nullptr;
     unsigned stream_capacity = 0;
+    // The vertices an indexed draw really uses, in the order they are copied:
+    // rows holds them, row_of their places, valid where row_round has round.
+    std::vector<unsigned> rows, row_round;
+    std::vector<unsigned short> row_of;
+    unsigned round = 0;
     // The pixel shaders of the DirectX 8 driver model, by context and
     // handle; the key counts every shader the driver was given.
     struct PixelShader
@@ -1391,14 +1401,16 @@ unsigned Application::HalElementsOf(const HalVertexShader &shader, HalElement *e
 
 // The input registers of a draw: for every vertex, each element out of its
 // stream (a buffer, or the vertices of this call) as four floats, registers
-// without an element (0, 0, 0, 1).
-bool Application::HalGatherInputs(HalContext &c, const HalElement *elements, unsigned count, unsigned offset, unsigned vertices,
-                                  unsigned vertex_base, unsigned &slots)
+// without an element (0, 0, 0, 1). With rows, only the vertices they name, out
+// of a range of `range`.
+bool Application::HalGatherInputs(HalContext &c, const HalElement *elements, unsigned count, unsigned offset, unsigned range,
+                                  const unsigned *rows, unsigned row_count, unsigned vertex_base, unsigned &slots)
 {
     auto &h = *ddhal;
     slots = 1;
     for (unsigned e = 0; e < count; ++e)
         if (elements[e].reg + 1 > slots) slots = elements[e].reg + 1;
+    const unsigned vertices = rows ? row_count : range;
     const unsigned bytes = vertices * slots * 16;
     if (!Grow(h.stream_vertices, h.stream_capacity, bytes + 64)) return false;
     float *out = reinterpret_cast<float *>(h.stream_vertices);
@@ -1440,10 +1452,17 @@ bool Application::HalGatherInputs(HalContext &c, const HalElement *elements, uns
         // those of another size. The other streams follow by whole vertices.
         const unsigned first = c.streams[0].stride ? offset / c.streams[0].stride : 0;
         const unsigned long long from = s ? (unsigned long long)first * stride : c.streams[0].stride ? offset : 0;
-        const unsigned long long length = (unsigned long long)(vertices - 1) * stride + extent;
-        if (!address || from > ~0u - address || length > ~0u ||
-            (size != ~0u && (from > size || length > size - from)) ||
-            !Grow(scratch, scratch_capacity, unsigned(length)) || !Read(address + unsigned(from), scratch, unsigned(length)))
+        const unsigned long long length = (unsigned long long)(range - 1) * stride + extent;
+        // A short range is read at once; out of a long one each vertex alone.
+        const bool apart = rows && length > SparseRead;
+        const unsigned row_bytes = (extent + 15) & ~15u;
+        const unsigned long long taken = apart ? (unsigned long long)vertices * row_bytes : length;
+        bool read = address && from <= ~0u - address && length <= ~0u && taken <= ~0u &&
+                    (size == ~0u || (from <= size && length <= size - from)) && Grow(scratch, scratch_capacity, unsigned(taken));
+        if (read && !apart) read = Read(address + unsigned(from), scratch, unsigned(length));
+        for (unsigned v = 0; read && apart && v < vertices; ++v)
+            read = Read(address + unsigned(from) + rows[v] * stride, scratch + v * row_bytes, extent);
+        if (!read)
         {
             DriverTrace("DDHAL draw8 stream unreadable", s);
             ok = false;
@@ -1454,7 +1473,7 @@ bool Application::HalGatherInputs(HalContext &c, const HalElement *elements, uns
             if (elements[e].stream != s) continue;
             for (unsigned v = 0; v < vertices; ++v)
             {
-                const unsigned at = v * stride + elements[e].offset;
+                const unsigned at = (apart ? v * row_bytes : (rows ? rows[v] : v) * stride) + elements[e].offset;
                 float *r = out + (v * slots + elements[e].reg) * 4;
                 const unsigned char *p = scratch + at;
                 auto f32 = [&](unsigned k) { float f; memcpy(&f, p + k * 4, 4); return f; };
@@ -3348,8 +3367,18 @@ void Application::HalCubeFaces(unsigned lcl, unsigned stage, Gpu::Surface &view)
 
 // The texture of every stage, so the backend sees a change of the texture
 // map, a new generation or new bytes.
-void Application::HalBindTextures(HalContext &c)
+// Answers whether the next draw can keep them while nothing but its states
+// change: not when the render target is a part of one.
+bool Application::HalBindTextures(HalContext &c)
 {
+    bool keep = true;
+    const unsigned target = c.target ? Read32(c.target + H::SurfaceLocal::Global) : 0;
+    const unsigned char *const drawn = target ? HalHostPointer(Read32(target + H::SurfaceGlobal::VidMem), 1) : nullptr;
+    auto holds = [&](const Gpu::Surface &view) {
+        bool found = view.bits == drawn;
+        for (unsigned n = 0; n < view.level_count; ++n) found |= view.levels[n].bits == drawn;
+        return found;
+    };
     // The stages end at the first one whose colour operation is
     // D3DTOP_DISABLE; the textures behind it are not sampled, so they are
     // not looked up either.
@@ -3363,6 +3392,8 @@ void Application::HalBindTextures(HalContext &c)
         auto *record = HalSurfaceByHandle(handle);
         const bool ok = record && HalSurfaceView(record->lcl, view) && !view.depth;
         if (ok) HalCubeFaces(record->lcl, stage, view);
+        for (unsigned f = 0; ok && f < (view.faces ? 6u : 1u); ++f)
+            if (holds(view.faces ? view.faces[f] : view)) keep = false;
         if (ok) gpu_backend->SetTexture(stage, &view);
         else gpu_backend->SetTexture(stage, nullptr);
         if (log && trace_calls && handle)
@@ -3374,6 +3405,7 @@ void Application::HalBindTextures(HalContext &c)
             log(text);
         }
     }
+    return keep;
 }
 
 // Ensures the scratch buffers hold `bytes`.
@@ -3678,10 +3710,26 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
     auto dword = [&](unsigned at) { return word(at) | (word(at + 2) << 16); };
     auto as_float = [&](unsigned at) { float f; const unsigned u = dword(at); memcpy(&f, &u, 4); return f; };
     bool begun = false;
+    // The textures of the draw before, while no command between them could
+    // have changed what a texture holds.
+    bool textures_kept = false;
+    unsigned kept[Gpu::State::Stages] = {};
     auto begin = [&]() {
         if (begun) return true;
+        textures_kept = false;
         begun = HalBeginBatch(c);
         return begun;
+    };
+    auto bind_textures = [&]() {
+        unsigned wanted[Gpu::State::Stages] = {};
+        for (unsigned stage = 0; stage < Gpu::State::Stages; ++stage)
+        {
+            if (!c.state.pixel_shader.tokens && c.state.stage[stage][H::TSS::ColorOp] == 1) break;
+            wanted[stage] = c.state.stage[stage][H::TSS::TextureMap];
+        }
+        if (textures_kept && !memcmp(wanted, kept, sizeof kept)) return;
+        memcpy(kept, wanted, sizeof kept);
+        textures_kept = HalBindTextures(c);
     };
     auto draw = [&](Gpu::Draw &d) {
         // Execute runtimes can publish a maximum index range rather than
@@ -3708,7 +3756,7 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
         d.stride = stride;
         d.vertices = h.vertices;
         d.vertex_count = vertex_count;
-        HalBindTextures(c);
+        bind_textures();
         if (log && trace_calls)
         {
             char text[200];
@@ -3819,23 +3867,53 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
             min_index = declared_min;
             vertices = vertex_total;
         };
+        auto index_value = [&](unsigned i) {
+            return c.index_stride == 4 ? unsigned(raw[i * 4]) | unsigned(raw[i * 4 + 1]) << 8 |
+                                             unsigned(raw[i * 4 + 2]) << 16 | unsigned(raw[i * 4 + 3]) << 24
+                                       : unsigned(raw[i * 2]) | unsigned(raw[i * 2 + 1]) << 8;
+        };
+        // A program may name the whole buffer as the range of a draw of a few
+        // triangles (3DMark05: some thousand vertices for about forty). Then
+        // only the vertices the indices use are copied, each once.
+        const unsigned *rows = nullptr;
+        unsigned row_count = 0;
+        auto pick = [&]() {
+            rows = nullptr;
+            if (!indexed || elements >= vertices || vertices > 0x10000) return;
+            if (h.row_round.size() < 0x10000) { h.row_round.assign(0x10000, 0); h.row_of.resize(0x10000); h.round = 0; }
+            if (!++h.round) { h.row_round.assign(0x10000, 0); h.round = 1; }
+            h.rows.clear();
+            for (unsigned i = 0; i < elements; ++i)
+            {
+                unsigned relative = index_value(i) - min_index;
+                if (relative >= vertices) relative = 0;
+                if (h.row_round[relative] == h.round) continue;
+                h.row_round[relative] = h.round;
+                h.row_of[relative] = (unsigned short)h.rows.size();
+                h.rows.push_back(relative);
+            }
+            rows = h.rows.data();
+            row_count = unsigned(h.rows.size());
+        };
+        pick();
         if (program)
         {
             // The streams of the declaration into input registers, from the
             // vertex the offset names in stream 0 on.
             unsigned slots = 0;
-            bool gathered = HalGatherInputs(c, layout, layout_count, offset, vertices, vertex_base, slots);
+            bool gathered = HalGatherInputs(c, layout, layout_count, offset, vertices, rows, row_count, vertex_base, slots);
             if (!gathered && widened)
             {
                 declared_range();
-                gathered = HalGatherInputs(c, layout, layout_count, offset, vertices, vertex_base, slots);
+                pick();
+                gathered = HalGatherInputs(c, layout, layout_count, offset, vertices, rows, row_count, vertex_base, slots);
             }
             if (!gathered) return false;
             d.shader_inputs = function;
             d.stride = slots * 16;
             // A declaration without a function feeds the fixed function
             // pipeline: its registers packed into the FVF they describe.
-            if (!function && !HalPackDeclaration(layout, layout_count, pretransformed, vertices, slots, d.fvf, d.stride)) return false;
+            if (!function && !HalPackDeclaration(layout, layout_count, pretransformed, rows ? row_count : vertices, slots, d.fvf, d.stride)) return false;
         }
         else
         {
@@ -3851,31 +3929,36 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
                 address += c.streams[0].offset;
                 size = c.streams[0].offset < size ? size - c.streams[0].offset : 0;
             }
-            if (widened && size != ~0u && (offset > size || vertices * stride > size - offset)) declared_range();
+            if (widened && size != ~0u && (offset > size || vertices * stride > size - offset))
+            {
+                declared_range();
+                pick();
+            }
             const unsigned bytes = vertices * stride;
             if (size != ~0u && (offset > size || bytes > size - offset)) { DriverTrace("DDHAL draw8 past the stream", offset); return false; }
-            if (!Grow(h.stream_vertices, h.stream_capacity, bytes + 64) || !Read(address + offset, h.stream_vertices, bytes)) return false;
+            if (!Grow(h.stream_vertices, h.stream_capacity, (rows ? row_count * stride : bytes) + 64)) return false;
+            if (!rows && !Read(address + offset, h.stream_vertices, bytes)) return false;
+            for (unsigned v = 0; rows && v < row_count; ++v)
+                if (!Read(address + offset + rows[v] * stride, h.stream_vertices + v * stride, stride)) return false;
             d.stride = stride;
         }
         if (!program) d.fvf = c.vertex_shader;
         d.vertices = h.stream_vertices;
-        d.vertex_count = vertices;
+        d.vertex_count = rows ? row_count : vertices;
         d.primitive_count = primitives;
         if (indexed)
         {
             for (unsigned i = 0; i < elements; ++i)
             {
-                const unsigned value = c.index_stride == 4 ? unsigned(raw[i * 4]) | unsigned(raw[i * 4 + 1]) << 8 |
-                                                                 unsigned(raw[i * 4 + 2]) << 16 | unsigned(raw[i * 4 + 3]) << 24
-                                                           : unsigned(raw[i * 2]) | unsigned(raw[i * 2 + 1]) << 8;
-                const unsigned relative = value - min_index;
-                h.indices[i] = (unsigned short)(relative < vertices ? relative : 0);
+                unsigned relative = index_value(i) - min_index;
+                if (relative >= vertices) relative = 0;
+                h.indices[i] = rows ? h.row_of[relative] : (unsigned short)relative;
             }
             d.indices = h.indices;
             d.index_count = elements;
         }
         if (!begin()) return false;
-        HalBindTextures(c);
+        bind_textures();
         if (log && trace_calls)
         {
             char text[160];
@@ -3891,6 +3974,26 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
     {
         const unsigned op = cmd[at], count = word(at + 2), start = at;
         at += 4;
+        switch (op)    // what can write into a texture, or change what one is
+        {
+        case H::DP2::SetPalette:
+        case H::DP2::UpdatePalette:
+        case H::DP2::StateSet:
+        case H::DP2::SetTexLod:
+        case H::DP2::Ext:
+        case H::DP2::TexBlt:
+        case H::DP2::VolumeBlt:
+        case H::DP2::BufferBlt:
+        case H::DP2::SetRenderTarget:
+        case H::DP2::SetRenderTarget2:
+        case H::DP2::SetDepthStencil:
+        case H::DP2::GenerateMipSubLevels:
+        case H::DP2::Blt9:
+        case H::DP2::SurfaceBlt:
+        case H::DP2::ColorFill:
+        case H::DP2::Clear:
+            textures_kept = false;
+        }
         if (log && trace_calls)
         {
             char text[200];
@@ -4029,7 +4132,7 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
                 d.stride = stride;
                 d.vertices = cmd + at;
                 d.vertex_count = vertices;
-                HalBindTextures(c);
+                bind_textures();
                 gpu_backend->Draw(d, c.state);
             }
             at += vertices * stride;
