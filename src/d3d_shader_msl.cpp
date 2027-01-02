@@ -854,7 +854,7 @@ static bool Model2ToMsl(const unsigned *tokens, unsigned count, const char *name
                 const std::string coord = source(op, p);
                 Param sampler;
                 sampler.token = p < op.params.size() ? op.params[p++] : 0;
-                const unsigned stage = sampler.number() & 7;
+                const unsigned stage = sampler.number() & 15;
                 std::string c = coord;
                 if (op.opcode == M2Tex && op.control == 1) c = "(" + coord + " / (" + coord + ").w)";
                 const char *mode = op.opcode == M2TexLdl ? "2u" : op.opcode == M2Tex && op.control == 2 ? "1u" : "0u";

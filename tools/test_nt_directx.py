@@ -4,8 +4,8 @@
 
     build/analysis-venv/bin/python tools/test_nt_directx.py [--disk FOLDER]
 
-Runs tools/nt_directx.c, tools/nt_ddraw.c, tools/nt_opengl.c, tools/nt_glide.c and the pyramids of Neo98 in Direct3D
-7, 8 and 9, each on its own copy of a disk whose welcome wizard is done and
+Runs tools/nt_directx.c, tools/nt_ddraw.c, tools/nt_opengl.c, tools/nt_glide.c,
+tools/nt_mip_levels.c and the pyramids of Neo98 in Direct3D 7, 8 and 9, each on its own copy of a disk whose welcome wizard is done and
 whose one user has no password. Takes a minute. Skipped where there is no such
 disk; without a GPU backend Direct3D is left out.
 """
@@ -96,7 +96,8 @@ def main():
             quartering = pool.submit(run, 'opengl', 'nt_opengl.c', quarters)
             glides = [f'300 screen {work / f"glide{n}"}.bmp' for n in range(QUARTERS)] + ['500 end']
             gliding = pool.submit(run, 'glide', 'nt_glide.c', glides)
-            log, drawn, turned, opened, glided = (each.result() for each in (others, drawing, turning, quartering, gliding))
+            leveling = pool.submit(run, 'levels', 'nt_mip_levels.c', ['9000 end'])
+            log, drawn, turned, opened, glided, leveled = (each.result() for each in (others, drawing, turning, quartering, gliding, leveling))
         sound = work / 'others/sound.wav'
         report(drawn)
         check('DIRECTDRAW END\n' in drawn, 'DirectDraw comes to its end')
@@ -109,6 +110,8 @@ def main():
         if any('no GPU backend' in line for line in turned):
             print('  --   Direct3D, OpenGL and Glide left out: no GPU backend')
         else:
+            report(leveled)
+            check('LEVELS END\n' in leveled, 'the small levels come to their end')
             report(glided)
             check('GLIDE END\n' in glided, 'Glide comes to its end')
             looks = [points(work / f'glide{n}.bmp') for n in range(QUARTERS) if (work / f'glide{n}.bmp').exists()]
@@ -142,7 +145,7 @@ def main():
         # a stop cuts that off.
         check(sound.exists() and 0.6 <= longest_tone(sound) <= 1.2, '441 Hz is heard from DirectSound without a break')
         if failed:
-            print(''.join(drawn[-25:] + log[-25:] + opened[-25:] + glided[-25:]))
+            print(''.join(drawn[-25:] + log[-25:] + opened[-25:] + glided[-25:] + leveled[-25:]))
     finally:
         shutil.rmtree(work)
     print('NT DIRECTX', 'FAIL' if failed else 'PASS')

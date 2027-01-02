@@ -251,6 +251,23 @@ bool Compile(const std::string &source, bool pixel, std::vector<unsigned> &words
     c->result_release(r);
     return okay;
 }
+bool SixteenSamplers(const unsigned *tokens, unsigned count)
+{
+    if (!tokens || count < 2 || tokens[0] >> 8 != 0xffff02) return false;
+    for (unsigned at = 1; at < count && tokens[at] != 0xffff;)
+    {
+        const unsigned token = tokens[at], opcode = token & 0xffff;
+        // A comment says its length in bits 16 to 30, an instruction in 24 to 27.
+        const unsigned length = opcode == 0xfffe ? token >> 16 & 0x7fff : token >> 24 & 15;
+        if (opcode == 31 && length == 2 && at + 2 < count)   // dcl_2d, dcl_cube, dcl_volume
+        {
+            const unsigned reg = tokens[at + 2], type = (reg >> 28 & 7) | (reg >> 8 & 0x18);
+            if (type == 10 && (reg & 0x7ff) >= 8) return true;
+        }
+        at += 1 + length;
+    }
+    return false;
+}
 bool Translate(const unsigned *tokens, unsigned count, bool pixel, bool wbuffer, std::string &source,
                std::string &error, bool flat)
 {
@@ -262,6 +279,8 @@ bool Translate(const unsigned *tokens, unsigned count, bool pixel, bool wbuffer,
     if (pixel)
         source.resize(source.find("void main()"));
     Replace(source, "#version 450", wbuffer ? "#version 450\n#define NEO98_WBUFFER 1" : "#version 450");
+    if (pixel && SixteenSamplers(tokens, count))
+        Replace(source, "#version 450", "#version 450\n#define NEO98_SIXTEEN_SAMPLERS 1");
     if (flat)
         Replace(source, "#version 450", "#version 450\n#define NEO98_FLAT 1");
     if (flat)

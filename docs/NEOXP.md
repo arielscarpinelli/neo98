@@ -393,6 +393,8 @@ DirectX:
   Direct3D on, the driver does the blits too.
 - Compressed textures in system memory are described by the bytes of a row of
   blocks and the number of such rows, those in video memory by their points.
+  Direct3D 9 copies the levels below 4x4 out of surfaces of a whole block
+  (`tools/nt_mip_levels.c`).
 - A picture comes from the GPU to memory only if the monitor gets to show it: the
   first one after each blank, and the last one when a program stops. A program
   that does not wait for the blank draws the others for nobody. One that waits
@@ -405,6 +407,12 @@ DirectX:
   98 always waits.
 - 3DMark2000 and 3DMark03 run all their tests, and the pictures look like those on
   Windows 98.
+- 3DMark05 runs its three games and both CPU tests. Its look at the hardware asks
+  WMI, which needs a repository made by Setup: a Windows installed on a NeoXP
+  before it told of the page file has an almost empty one. To make it again, move
+  `system32\wbem\Repository` away and run MOFCOMP.EXE on the files of
+  `system32\wbem`.
+  It shows the processor and the system, but no name for the graphics card.
 - The ramp of the monitor (`SetDeviceGammaRamp`) is put on the picture on its way to
   the window; the memory of the screen does not have it.
 - DirectSound, DirectInput and DirectShow are the original ones and need nothing
@@ -438,8 +446,8 @@ Glide:
   the state or draw wait in a list with their vertices; the next one that answers
   takes them along to `\Device\NeoGlide` (`src/nt/nt_glide.cpp`), where they end in
   the card of Neo98 (`src/glide_context.cpp`).
-- The card takes the whole screen in a mode of 16 bits: 640 by 480, 800 by 600, 1024
-  by 768 or 1280 by 1024 points, the ones the display driver has.
+- The card takes the whole screen in a mode of 16 bits, from 320 by 200 to 1280 by
+  1024 points.
 - `NEO98_UNCAPPED=1` leaves out the wait for the blank, and `NEO98_NO_GLIDE=1` the
   card: programs then do not find it.
 - The second demo of Descent 3 runs.
@@ -452,11 +460,10 @@ Left out, and needed later:
 - OpenGL: the extensions newer games ask for (compressed textures, cube maps, vertex
   buffers, programs for vertices and fragments), which Riddick needs, and
   `WGL_EXT_swap_control`.
-- Glide: the smaller modes of the card, pictures larger than the mode
+- Glide: 1600 by 1200 points, pictures larger than the mode
   (`NEO98_GLIDE_SCALE`), and programs that bring a GLIDE2X.DLL of their own, which
   Windows XP finds first.
-- Overlays and video ports of DirectDraw; shader model 3 of Direct3D. On Linux
-  NeoXP builds with the Vulkan backend of Neo98, but was not run with it yet.
+- Overlays and video ports of DirectDraw; shader model 3 of Direct3D.
 - Joysticks, and recording through DirectShow.
 - AcceptEx, multicast, raw sockets, IPv6, NetBIOS and shared folders.
   Internet Explorer 6 knows none of today's encryption, so most https pages will
@@ -466,7 +473,10 @@ Left out, and needed later:
   card by its PCI number find none.
 - Only one thread at a time is in the kernel. Drawing and windows do not get
   faster with more processors.
-- Host threads were not tried on Linux.
+- Linux on ARM64 is not safe yet. On a Raspberry Pi 5 with Vulkan the desktop,
+  Quake III and Descent 3 run, but 2 of about 55 starts crashed, and with a host
+  thread for each process Quake III ended without a result twice. With
+  `NEOXP_ONE_THREAD=1` it is stable.
 - With a host that has far too much to do the start can fail (WINLOGON ends with
   status 1), and `tools/test_nt_system.py` hung once in more than 800 starts. The
   reasons are not known.

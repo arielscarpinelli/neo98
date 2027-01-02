@@ -24,8 +24,8 @@
     const HalVertexShader *HalVertexShaderOf(HalContext &);
     const HalVertexShader *HalVertexShaderOf(HalContext &, unsigned handle);
     unsigned HalElementsOf(const HalVertexShader &, HalElement *elements);
-    bool HalGatherInputs(HalContext &, const HalElement *elements, unsigned count, unsigned offset, unsigned vertices,
-                         unsigned vertex_base, unsigned &slots);
+    bool HalGatherInputs(HalContext &, const HalElement *elements, unsigned count, unsigned offset, unsigned range,
+                         const unsigned *rows, unsigned row_count, unsigned vertex_base, unsigned &slots);
     bool HalPackDeclaration(const HalElement *elements, unsigned count, bool pretransformed, unsigned vertices, unsigned slots,
                             unsigned &fvf, unsigned &stride);
     void HalCreateDeclaration9(HalContext &, unsigned handle, const unsigned char *data, unsigned count);
@@ -35,7 +35,7 @@
     unsigned HalMapFixedFunction(const HalDeclaration9 &, HalElement *layout, bool &pretransformed);
     HalContext *HalContextOf(unsigned handle);
     bool HalBeginBatch(HalContext &);
-    void HalBindTextures(HalContext &);
+    bool HalBindTextures(HalContext &);
     void HalRecord(HalContext &, unsigned key);
     void HalCubeFaces(unsigned lcl, unsigned stage, Gpu::Surface &view);
     void HalSetRenderState(HalContext &, unsigned state, unsigned value, unsigned rstates);

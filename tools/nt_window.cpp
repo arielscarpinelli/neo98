@@ -131,7 +131,8 @@ class Window
         SDL_DestroyTexture(texture);
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
         texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, int(wide), int(high));
-        SDL_SetWindowSize(window, int(wide), int(high));
+        const unsigned times = (640 + wide - 1) / wide;    // a small mode is not a small window
+        SDL_SetWindowSize(window, int(wide * times), int(high * times));
         SDL_RenderSetLogicalSize(renderer, int(wide), int(high));
         SDL_ShowCursor(SDL_DISABLE);
     }

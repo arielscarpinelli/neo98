@@ -116,7 +116,7 @@ struct FragmentUniforms
 {
     uint color_op[8], color_arg1[8], color_arg2[8];
     uint alpha_op[8], alpha_arg1[8], alpha_arg2[8];
-    uint textured[8];
+    uint textured[16];
     uint projected[8];    // 0, or 1 + the component that divides
     uint keyed[8];
     float4 tfactor;
@@ -133,7 +133,7 @@ struct FragmentUniforms
     float4 bump_matrix[8];     // D3DTSS_BUMPENVMAT00, 01, 10, 11 per stage
     float4 bump_luminance[8];  // D3DTSS_BUMPENVLSCALE, LOFFSET per stage
     float4 w_range;            // near and far W of a W buffer
-    uint signed_texels[8];     // the stage samples a bump map: 1 du and dv are signed, 2 all four channels
+    uint signed_texels[16];    // the stage samples a bump map: 1 du and dv are signed, 2 all four channels
 };
 
 static float4 unpack(uint c)
@@ -448,28 +448,52 @@ VERTEX(clip_space, flat)
 #define TEXTURES                                                                                             \
     texture2d<float> t0, texture2d<float> t1, texture2d<float> t2, texture2d<float> t3,                      \
     texture2d<float> t4, texture2d<float> t5, texture2d<float> t6, texture2d<float> t7,                      \
+    texture2d<float> t8, texture2d<float> t9, texture2d<float> t10, texture2d<float> t11,                    \
+    texture2d<float> t12, texture2d<float> t13, texture2d<float> t14, texture2d<float> t15,                  \
     texturecube<float> q0, texturecube<float> q1, texturecube<float> q2, texturecube<float> q3,              \
     texturecube<float> q4, texturecube<float> q5, texturecube<float> q6, texturecube<float> q7,              \
+    texturecube<float> q8, texturecube<float> q9, texturecube<float> q10, texturecube<float> q11,            \
+    texturecube<float> q12, texturecube<float> q13, texturecube<float> q14, texturecube<float> q15,          \
     texture3d<float> vol0, texture3d<float> vol1, texture3d<float> vol2, texture3d<float> vol3,              \
     texture3d<float> vol4, texture3d<float> vol5, texture3d<float> vol6, texture3d<float> vol7,              \
-    sampler s0, sampler s1, sampler s2, sampler s3, sampler s4, sampler s5, sampler s6, sampler s7
-#define TEXTURE_NAMES t0, t1, t2, t3, t4, t5, t6, t7, q0, q1, q2, q3, q4, q5, q6, q7,                          \
-    vol0, vol1, vol2, vol3, vol4, vol5, vol6, vol7, s0, s1, s2, s3, s4, s5, s6, s7
+    texture3d<float> vol8, texture3d<float> vol9, texture3d<float> vol10, texture3d<float> vol11,            \
+    texture3d<float> vol12, texture3d<float> vol13, texture3d<float> vol14, texture3d<float> vol15,          \
+    sampler s0, sampler s1, sampler s2, sampler s3, sampler s4, sampler s5, sampler s6, sampler s7,          \
+    sampler s8, sampler s9, sampler s10, sampler s11, sampler s12, sampler s13, sampler s14, sampler s15
+#define TEXTURE_NAMES                                                                                        \
+    t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15,                                    \
+    q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15,                                    \
+    vol0, vol1, vol2, vol3, vol4, vol5, vol6, vol7, vol8, vol9, vol10, vol11, vol12, vol13, vol14, vol15,    \
+    s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15
 #define TEXTURE_ARGUMENTS                                                                                    \
     texture2d<float> t0 [[texture(0)]], texture2d<float> t1 [[texture(1)]],                                  \
     texture2d<float> t2 [[texture(2)]], texture2d<float> t3 [[texture(3)]],                                  \
     texture2d<float> t4 [[texture(4)]], texture2d<float> t5 [[texture(5)]],                                  \
     texture2d<float> t6 [[texture(6)]], texture2d<float> t7 [[texture(7)]],                                  \
-    texturecube<float> q0 [[texture(8)]], texturecube<float> q1 [[texture(9)]],                              \
-    texturecube<float> q2 [[texture(10)]], texturecube<float> q3 [[texture(11)]],                            \
-    texturecube<float> q4 [[texture(12)]], texturecube<float> q5 [[texture(13)]],                            \
-    texturecube<float> q6 [[texture(14)]], texturecube<float> q7 [[texture(15)]],                            \
-    texture3d<float> vol0 [[texture(16)]], texture3d<float> vol1 [[texture(17)]],                            \
-    texture3d<float> vol2 [[texture(18)]], texture3d<float> vol3 [[texture(19)]],                            \
-    texture3d<float> vol4 [[texture(20)]], texture3d<float> vol5 [[texture(21)]],                            \
-    texture3d<float> vol6 [[texture(22)]], texture3d<float> vol7 [[texture(23)]],                            \
+    texture2d<float> t8 [[texture(8)]], texture2d<float> t9 [[texture(9)]],                                  \
+    texture2d<float> t10 [[texture(10)]], texture2d<float> t11 [[texture(11)]],                              \
+    texture2d<float> t12 [[texture(12)]], texture2d<float> t13 [[texture(13)]],                              \
+    texture2d<float> t14 [[texture(14)]], texture2d<float> t15 [[texture(15)]],                              \
+    texturecube<float> q0 [[texture(16)]], texturecube<float> q1 [[texture(17)]],                            \
+    texturecube<float> q2 [[texture(18)]], texturecube<float> q3 [[texture(19)]],                            \
+    texturecube<float> q4 [[texture(20)]], texturecube<float> q5 [[texture(21)]],                            \
+    texturecube<float> q6 [[texture(22)]], texturecube<float> q7 [[texture(23)]],                            \
+    texturecube<float> q8 [[texture(24)]], texturecube<float> q9 [[texture(25)]],                            \
+    texturecube<float> q10 [[texture(26)]], texturecube<float> q11 [[texture(27)]],                          \
+    texturecube<float> q12 [[texture(28)]], texturecube<float> q13 [[texture(29)]],                          \
+    texturecube<float> q14 [[texture(30)]], texturecube<float> q15 [[texture(31)]],                          \
+    texture3d<float> vol0 [[texture(32)]], texture3d<float> vol1 [[texture(33)]],                            \
+    texture3d<float> vol2 [[texture(34)]], texture3d<float> vol3 [[texture(35)]],                            \
+    texture3d<float> vol4 [[texture(36)]], texture3d<float> vol5 [[texture(37)]],                            \
+    texture3d<float> vol6 [[texture(38)]], texture3d<float> vol7 [[texture(39)]],                            \
+    texture3d<float> vol8 [[texture(40)]], texture3d<float> vol9 [[texture(41)]],                            \
+    texture3d<float> vol10 [[texture(42)]], texture3d<float> vol11 [[texture(43)]],                          \
+    texture3d<float> vol12 [[texture(44)]], texture3d<float> vol13 [[texture(45)]],                          \
+    texture3d<float> vol14 [[texture(46)]], texture3d<float> vol15 [[texture(47)]],                          \
     sampler s0 [[sampler(0)]], sampler s1 [[sampler(1)]], sampler s2 [[sampler(2)]], sampler s3 [[sampler(3)]], \
-    sampler s4 [[sampler(4)]], sampler s5 [[sampler(5)]], sampler s6 [[sampler(6)]], sampler s7 [[sampler(7)]]
+    sampler s4 [[sampler(4)]], sampler s5 [[sampler(5)]], sampler s6 [[sampler(6)]], sampler s7 [[sampler(7)]], \
+    sampler s8 [[sampler(8)]], sampler s9 [[sampler(9)]], sampler s10 [[sampler(10)]], sampler s11 [[sampler(11)]], \
+    sampler s12 [[sampler(12)]], sampler s13 [[sampler(13)]], sampler s14 [[sampler(14)]], sampler s15 [[sampler(15)]]
 
 static float4 sample_stage(uint stage, float2 uv, TEXTURES)
 {
@@ -482,7 +506,15 @@ static float4 sample_stage(uint stage, float2 uv, TEXTURES)
     case 4u: return t4.sample(s4, uv);
     case 5u: return t5.sample(s5, uv);
     case 6u: return t6.sample(s6, uv);
-    default: return t7.sample(s7, uv);
+    case 7u: return t7.sample(s7, uv);
+    case 8u: return t8.sample(s8, uv);
+    case 9u: return t9.sample(s9, uv);
+    case 10u: return t10.sample(s10, uv);
+    case 11u: return t11.sample(s11, uv);
+    case 12u: return t12.sample(s12, uv);
+    case 13u: return t13.sample(s13, uv);
+    case 14u: return t14.sample(s14, uv);
+    default: return t15.sample(s15, uv);
     }
 }
 static float4 sample_cube(uint stage, float3 direction, TEXTURES)
@@ -496,7 +528,15 @@ static float4 sample_cube(uint stage, float3 direction, TEXTURES)
     case 4u: return q4.sample(s4, direction);
     case 5u: return q5.sample(s5, direction);
     case 6u: return q6.sample(s6, direction);
-    default: return q7.sample(s7, direction);
+    case 7u: return q7.sample(s7, direction);
+    case 8u: return q8.sample(s8, direction);
+    case 9u: return q9.sample(s9, direction);
+    case 10u: return q10.sample(s10, direction);
+    case 11u: return q11.sample(s11, direction);
+    case 12u: return q12.sample(s12, direction);
+    case 13u: return q13.sample(s13, direction);
+    case 14u: return q14.sample(s14, direction);
+    default: return q15.sample(s15, direction);
     }
 }
 static float4 sample_volume(uint stage, float3 c, TEXTURES)
@@ -510,7 +550,15 @@ static float4 sample_volume(uint stage, float3 c, TEXTURES)
     case 4u: return vol4.sample(s4, c);
     case 5u: return vol5.sample(s5, c);
     case 6u: return vol6.sample(s6, c);
-    default: return vol7.sample(s7, c);
+    case 7u: return vol7.sample(s7, c);
+    case 8u: return vol8.sample(s8, c);
+    case 9u: return vol9.sample(s9, c);
+    case 10u: return vol10.sample(s10, c);
+    case 11u: return vol11.sample(s11, c);
+    case 12u: return vol12.sample(s12, c);
+    case 13u: return vol13.sample(s13, c);
+    case 14u: return vol14.sample(s14, c);
+    default: return vol15.sample(s15, c);
     }
 }
 
@@ -521,7 +569,7 @@ static float4 sample_volume(uint stage, float3 c, TEXTURES)
 // D3DTTFF_PROJECTED, which texture instructions before version 1.4 honour.
 static float4 shader_sample(constant FragmentUniforms &u, uint stage, float4 c, bool projected, TEXTURES)
 {
-    if (stage >= 8u || u.textured[stage] == 0u) return float4(0.0, 0.0, 0.0, 1.0);
+    if (stage >= 16u || u.textured[stage] == 0u) return float4(0.0, 0.0, 0.0, 1.0);
     float4 v;
     if (u.textured[stage] == 2u) v = sample_cube(stage, c.xyz, TEXTURE_NAMES);
     else if (u.textured[stage] == 3u) v = sample_volume(stage, c.xyz, TEXTURE_NAMES);
@@ -557,7 +605,7 @@ static float4 bem(constant FragmentUniforms &u, uint stage, float4 a, float4 b)
 // level c.w (texldl).
 static float4 shader_sample2(constant FragmentUniforms &u, uint stage, float4 c, uint mode, TEXTURES)
 {
-    if (stage >= 8u || u.textured[stage] == 0u) return float4(0.0, 0.0, 0.0, 1.0);
+    if (stage >= 16u || u.textured[stage] == 0u) return float4(0.0, 0.0, 0.0, 1.0);
     float4 v;
     if (u.textured[stage] == 2u) v = sample_cube(stage, c.xyz, TEXTURE_NAMES);
     else if (u.textured[stage] == 3u) v = sample_volume(stage, c.xyz, TEXTURE_NAMES);
@@ -573,7 +621,15 @@ static float4 shader_sample2(constant FragmentUniforms &u, uint stage, float4 c,
         case 4u: v = mode == 1u ? t4.sample(s4, c.xy, bias(c.w)) : t4.sample(s4, c.xy, level(c.w)); break;
         case 5u: v = mode == 1u ? t5.sample(s5, c.xy, bias(c.w)) : t5.sample(s5, c.xy, level(c.w)); break;
         case 6u: v = mode == 1u ? t6.sample(s6, c.xy, bias(c.w)) : t6.sample(s6, c.xy, level(c.w)); break;
-        default: v = mode == 1u ? t7.sample(s7, c.xy, bias(c.w)) : t7.sample(s7, c.xy, level(c.w)); break;
+        case 7u: v = mode == 1u ? t7.sample(s7, c.xy, bias(c.w)) : t7.sample(s7, c.xy, level(c.w)); break;
+        case 8u: v = mode == 1u ? t8.sample(s8, c.xy, bias(c.w)) : t8.sample(s8, c.xy, level(c.w)); break;
+        case 9u: v = mode == 1u ? t9.sample(s9, c.xy, bias(c.w)) : t9.sample(s9, c.xy, level(c.w)); break;
+        case 10u: v = mode == 1u ? t10.sample(s10, c.xy, bias(c.w)) : t10.sample(s10, c.xy, level(c.w)); break;
+        case 11u: v = mode == 1u ? t11.sample(s11, c.xy, bias(c.w)) : t11.sample(s11, c.xy, level(c.w)); break;
+        case 12u: v = mode == 1u ? t12.sample(s12, c.xy, bias(c.w)) : t12.sample(s12, c.xy, level(c.w)); break;
+        case 13u: v = mode == 1u ? t13.sample(s13, c.xy, bias(c.w)) : t13.sample(s13, c.xy, level(c.w)); break;
+        case 14u: v = mode == 1u ? t14.sample(s14, c.xy, bias(c.w)) : t14.sample(s14, c.xy, level(c.w)); break;
+        default: v = mode == 1u ? t15.sample(s15, c.xy, bias(c.w)) : t15.sample(s15, c.xy, level(c.w)); break;
         }
     }
     if (u.signed_texels[stage] == 2u) v = (v * 255.0 - 128.0) / 127.0;
@@ -834,14 +890,14 @@ struct FragmentUniforms
 {
     unsigned color_op[8], color_arg1[8], color_arg2[8];
     unsigned alpha_op[8], alpha_arg1[8], alpha_arg2[8];
-    unsigned textured[8], projected[8], keyed[8];
+    unsigned textured[16], projected[8], keyed[8];
     simd_float4 tfactor, fog_color;
     unsigned alpha_test, alpha_func;
     float alpha_ref;
     unsigned fog, specular, fog_mode;
     float fog_start, fog_end, fog_density;
     simd_float4 bump_matrix[8], bump_luminance[8], w_range;
-    unsigned signed_texels[8];
+    unsigned signed_texels[16];
 };
 struct ClearUniforms
 {
@@ -1140,7 +1196,7 @@ class MetalBackend final : public Gpu::Backend
         has_depth = with_depth;
         current_depth = with_depth ? *depth : Surface{};
         batch_active = true;
-        for (unsigned i = 0; i < Stages; ++i) { bound[i] = 0; bound_texture[i] = nil; }
+        for (unsigned i = 0; i < Samplers; ++i) { bound[i] = 0; bound_texture[i] = nil; }
         ++pass_statistics.batches;
         return true;
     }
@@ -1208,6 +1264,7 @@ class MetalBackend final : public Gpu::Backend
             }
         }
         encoder = [command_buffer renderCommandEncoderWithDescriptor:pass];
+        late_samplers = false;
         if (encoder) ++pass_statistics.passes;
         return encoder != nil;
     }
@@ -1283,7 +1340,7 @@ class MetalBackend final : public Gpu::Backend
 
     void SetTexture(unsigned stage, const Surface *texture) override
     {
-        if (stage >= Stages) return;
+        if (stage >= Samplers) return;
         if (!texture || !texture->bits || texture->width <= 0 || texture->height <= 0)
         {
             bound[stage] = 0;
@@ -1532,8 +1589,6 @@ class MetalBackend final : public Gpu::Backend
             fu.color_arg2[s] = color.arg2;
             fu.alpha_arg1[s] = alpha.arg1;
             fu.alpha_arg2[s] = alpha.arg2;
-            fu.textured[s] = bound_texture[s] ? (cube[s] ? 2 : volume[s] ? 3 : 1) : 0;
-            fu.signed_texels[s] = bound_texture[s] ? bumped[s] : 0;
             float m[4];
             for (unsigned k = 0; k < 4; ++k) memcpy(&m[k], &ts[TSS::BumpEnvMat00 + k], 4);
             fu.bump_matrix[s] = simd_make_float4(m[0], m[1], m[2], m[3]);
@@ -1545,16 +1600,26 @@ class MetalBackend final : public Gpu::Backend
             const unsigned flags = vu.tex_flags[s];
             const unsigned components = flags & 0xff;
             fu.projected[s] = (flags & 0x100) && components >= 2 && components <= 4 ? components : 0;
+        }
+        // fragment_main and the shaders declare every sampler, even when the
+        // guest state disables a stage. Metal validates those arguments at each
+        // draw. Only a pixel shader samples more than the texture stages.
+        for (unsigned s = 0; s < Samplers; ++s)
+        {
+            const unsigned *ts = state.stage[s];
+            const bool used = s < Stages || state.pixel_shader.tokens;
+            fu.textured[s] = used && bound_texture[s] ? (cube[s] ? 2 : volume[s] ? 3 : 1) : 0;
+            fu.signed_texels[s] = fu.textured[s] ? bumped[s] : 0;
+            if (!used && late_samplers) continue;
             if (bound_texture[s])
-                [encoder setFragmentTexture:bound_texture[s] atIndex:cube[s] ? 8 + s : volume[s] ? 16 + s : s];
-            // fragment_main declares every sampler, even when guest state
-            // disables a stage. Metal validates those arguments at each draw.
+                [encoder setFragmentTexture:bound_texture[s] atIndex:cube[s] ? 16 + s : volume[s] ? 32 + s : s];
             [encoder setFragmentSamplerState:Sampler(ts[TSS::MagFilter], ts[TSS::MinFilter], ts[TSS::MipFilter],
                                                      ts[TSS::AddressU] ? ts[TSS::AddressU] : ts[TSS::Address],
                                                      ts[TSS::AddressV] ? ts[TSS::AddressV] : ts[TSS::Address],
                                                      ts[TSS::MaxAnisotropy], ts[TSS::AddressW])
                                     atIndex:s];
         }
+        late_samplers = true;
         fu.w_range = simd_make_float4(state.w_near, state.w_far > state.w_near ? state.w_far : state.w_near + 1.0f, 0.0f, 0.0f);
         fu.tfactor = Unpack(state.render[RS::TextureFactor]);
         fu.fog_color = Unpack(state.render[RS::FogColor] | 0xff000000u);
@@ -2000,7 +2065,7 @@ class MetalBackend final : public Gpu::Backend
                 it = residents.erase(it);
             }
             else ++it;
-        for (unsigned s = 0; s < Stages; ++s)
+        for (unsigned s = 0; s < Samplers; ++s)
             if (bound[s] == key) { bound[s] = 0; bound_texture[s] = nil; }
     }
 
@@ -2981,13 +3046,14 @@ class MetalBackend final : public Gpu::Backend
     id<MTLBuffer> depth_read;
     id<MTLRenderPipelineState> depth_fill_pipeline[2];
     bool depth_stencil = false;   // the Z buffer of this batch has a stencil
-    static constexpr unsigned Stages = Gpu::State::Stages;
-    id<MTLTexture> bound_texture[Stages];
-    unsigned long long bound[Stages] = {};
-    bool keyed[Stages] = {};
-    bool cube[Stages] = {};   // the texture of the stage is a cube map
-    bool volume[Stages] = {}; // the texture of the stage is a volume
-    unsigned char bumped[Stages] = {}; // the texture of the stage is a bump map: FragmentUniforms::signed_texels
+    static constexpr unsigned Stages = Gpu::State::Stages, Samplers = Gpu::State::Samplers;
+    id<MTLTexture> bound_texture[Samplers];
+    unsigned long long bound[Samplers] = {};
+    bool keyed[Samplers] = {};
+    bool cube[Samplers] = {};   // the texture of the stage is a cube map
+    bool volume[Samplers] = {}; // the texture of the stage is a volume
+    unsigned char bumped[Samplers] = {}; // the texture of the stage is a bump map: FragmentUniforms::signed_texels
+    bool late_samplers = false;   // the encoder has the samplers after the texture stages
     bool batch_active = false;
     bool discard_color = false, discard_depth = false;
     bool pass_dither = false;   // a draw of the open pass had D3DRENDERSTATE_DITHERENABLE

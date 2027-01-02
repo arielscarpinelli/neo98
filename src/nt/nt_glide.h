@@ -12,9 +12,12 @@ constexpr unsigned VertexWords = 15, MostVertices = 64, TextureWords = 5;
 constexpr unsigned DataWords = Capacity * 3 * VertexWords;    // what their pointers lead to
 struct Command { unsigned ordinal, args[7]; };
 struct CallBlock { unsigned commands, count, ordinal, arguments; };    // ordinal 0: only what waited
-// Modes of the screen by GR_RESOLUTION_; the display driver has no others.
+// Modes of the screen by GR_RESOLUTION_, all but 1600 by 1200, which the
+// display driver does not have.
 struct Resolution { unsigned number, width, height; };
-constexpr Resolution Resolutions[] = {{7, 640, 480}, {8, 800, 600}, {12, 1024, 768}, {13, 1280, 1024}};
+constexpr Resolution Resolutions[] = {{0, 320, 200}, {1, 320, 240}, {2, 400, 256}, {3, 512, 384}, {4, 640, 200},
+                                      {5, 640, 350}, {6, 640, 400}, {7, 640, 480}, {8, 800, 600}, {9, 960, 720},
+                                      {10, 856, 480}, {11, 512, 256}, {12, 1024, 768}, {13, 1280, 1024}, {15, 400, 300}};
 constexpr unsigned ArgumentWords(unsigned ordinal)
 {
     for (const auto &entry : Win98Glide::Exports)

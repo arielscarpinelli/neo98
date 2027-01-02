@@ -99,6 +99,21 @@ void Main(void)
     Say(L"  the last of many\n");
     Sleep(1500);
     grSstWinClose();
+    for (int i = 0; i < 3; ++i)
+    {
+        static const int small[3][3] = {{0, 320, 200}, {3, 512, 384}, {15, 400, 300}};
+        const int opened = grSstWinOpen(window, small[i][0], 0, 0, 0, 2, 1);
+        unsigned short point = 0;
+        grGammaCorrectionValue(1);
+        grBufferClear(0xff, 0, 0xffff);
+        frame.points = 0;
+        if (grLfbLock(0, 1, 0, 0, 0, &frame) && frame.points)
+            point = ((const unsigned short *)frame.points)[(small[i][2] - 1) * (frame.stride / 2) + small[i][1] - 1];
+        grLfbUnlock(0, 1);
+        grBufferSwap(1);
+        Check(opened && GetSystemMetrics(0) == small[i][1] && GetSystemMetrics(1) == small[i][2] && point == 0x1f, L"a small mode of the card");
+        grSstWinClose();
+    }
     Check(GetSystemMetrics(0) == wide, L"the desktop has its size again");
     grGlideShutdown();
     Say(L"GLIDE END\n");

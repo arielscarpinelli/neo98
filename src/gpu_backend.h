@@ -141,12 +141,15 @@ struct State
 {
     State() { render[168] = 15; } // D3DRS_COLORWRITEENABLE defaults to every channel.
     static constexpr unsigned RenderStates = 256, Stages = 8, StageStates = 32;
+    // A pixel shader of model 2 samples up to sixteen textures; the ones after
+    // the texture stages have only a texture and its sampler states.
+    static constexpr unsigned Samplers = 16;
     static constexpr unsigned PixelConstants = 32, VertexConstants = 256, IntegerConstants = 16;
     static constexpr unsigned Lights = 32, ClipPlanes = 6;
     unsigned render[RenderStates] = {};
     // Filter values use the D3D7 enums: mip NONE/POINT/LINEAR = 1/2/3,
     // mag ANISOTROPIC = 5. The HAL normalizes newer runtime enums here.
-    unsigned stage[Stages][StageStates] = {};
+    unsigned stage[Samplers][StageStates] = {};
     int viewport_x = 0, viewport_y = 0, viewport_width = 0, viewport_height = 0;
     // D3DDP2OP_SETSCISSORRECT, used while D3DRS_SCISSORTESTENABLE (174) is set.
     int scissor[4] = {0, 0, 0, 0};

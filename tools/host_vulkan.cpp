@@ -27,7 +27,7 @@ namespace
 using Vertex = Fixed::Vertex;
 struct Uniforms
 {
-    unsigned stages[8][4] = {}, args[8][4] = {};
+    unsigned stages[Gpu::State::Samplers][4] = {}, args[8][4] = {};
     Fixed::Vec bumps[8], luminance[8], factor, fog_color, fog;
     unsigned tests[4] = {}, flags[4] = {};
     Fixed::Vec w_range;
@@ -193,8 +193,9 @@ class Vulkan final : public Gpu::Backend, private Batch
         { return std::hash<const void *>{}(key.bits) ^ (size_t(key.owner) * size_t(0x9e3779b9u)) ^ key.handle; }
     };
     std::unordered_map<TextureKey, CachedTexture *, TextureHash> texture_lookup;
-    Gpu::Surface bound[8], target, depth;
-    bool textured[8] = {};
+    Gpu::Surface bound[Gpu::State::Samplers], target, depth;
+    bool textured[Gpu::State::Samplers] = {};
+    std::unordered_map<unsigned long long, bool> sixteen_samplers;   // by the key of the pixel shader
     int width = 0, height = 0;
     bool active = false, recording = false, failed = false, dirty = false, depth_dirty = false,
          has_depth = false;
@@ -833,6 +834,13 @@ class Vulkan final : public Gpu::Backend, private Batch
         }
         return r;
     }
+    bool SixteenSamplers(const Gpu::Shader &shader)
+    {
+        auto found = sixteen_samplers.find(shader.key);
+        if (found == sixteen_samplers.end())
+            found = sixteen_samplers.emplace(shader.key, Program::SixteenSamplers(shader.tokens, shader.count)).first;
+        return found->second;
+    }
     VkShaderModule ShaderModule(const Gpu::Shader &shader, bool pixel, bool wbuffer, bool flat, unsigned &id)
     {
         id = 0;
@@ -1306,6 +1314,22 @@ class Vulkan final : public Gpu::Backend, private Batch
             u.luminance[i][0] = Fixed::Float(s[22]);
             u.luminance[i][1] = Fixed::Float(s[23]);
         }
+        // A pixel shader with more samplers has all its textures in one list of
+        // sixteen (NEO98_SIXTEEN_SAMPLERS in linux_program_helpers.glsl).
+        if (!glide && state.pixel_shader.tokens && SixteenSamplers(state.pixel_shader))
+            for (unsigned i = 0; i < Gpu::State::Samplers; ++i)
+            {
+                auto &place = i < 8 ? images[i] : volumes[i - 8];
+                place = {white_sampler, white_texture->image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                if (!textured[i]) continue;
+                Gpu::Surface source = bound[i];
+                source.color_key = source.color_key && state.render[41];
+                auto *texture = TextureImage(source);
+                place = {Sampler(state, i), texture ? texture->image.view : VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                if (!texture || !place.sampler) return VK_NULL_HANDLE;
+                u.stages[i][2] = source.slices > 0 ? 3 : source.faces ? 2 : 1;
+                if (source.bump) u.stages[i][2] |= source.SignedBytes() ? 1024 | 512 : 512;
+            }
         u.factor = Fixed::Color(state.render[60]);
         u.fog_color = Fixed::Color(state.render[34]);
         u.fog = {{Fixed::Float(state.render[36]), Fixed::Float(state.render[37]),
@@ -1935,14 +1959,14 @@ class Vulkan final : public Gpu::Backend, private Batch
         {
             const auto saved_target = target, saved_depth = depth;
             const bool resume = active, saved_has_depth = has_depth;
-            Gpu::Surface saved_bound[8]; bool saved_textured[8];
+            Gpu::Surface saved_bound[Gpu::State::Samplers]; bool saved_textured[Gpu::State::Samplers];
             memcpy(saved_bound, bound, sizeof bound); memcpy(saved_textured, textured, sizeof textured);
             if (read_target) Sync(saved_target, false);
             if (read_spare) Sync(spare.surface, false);
             if (resume) Begin(saved_target, saved_has_depth ? &saved_depth : nullptr);
             memcpy(bound, saved_bound, sizeof bound); memcpy(textured, saved_textured, sizeof textured);
         }
-        if (stage < 8)
+        if (stage < Gpu::State::Samplers)
         {
             textured[stage] = s != nullptr;
             if (s)
@@ -2467,8 +2491,8 @@ class Vulkan final : public Gpu::Backend, private Batch
         if (descriptor_sets.size() < 1024 && transform_sets.size() < TransformSets && draws.taken + uploads.taken < BatchBytes)
             return true;
         const auto saved_target = target, saved_depth = depth;
-        Gpu::Surface saved_textures[8];
-        bool saved_bound[8];
+        Gpu::Surface saved_textures[Gpu::State::Samplers];
+        bool saved_bound[Gpu::State::Samplers];
         memcpy(saved_textures, bound, sizeof bound);
         memcpy(saved_bound, textured, sizeof textured);
         const bool depth_present = has_depth;
@@ -2476,7 +2500,7 @@ class Vulkan final : public Gpu::Backend, private Batch
         Submit();
         if (!Begin(saved_target, depth_present ? &saved_depth : nullptr))
             return false;
-        for (unsigned i = 0; i < 8; ++i)
+        for (unsigned i = 0; i < Gpu::State::Samplers; ++i)
             SetTexture(i, saved_bound[i] ? &saved_textures[i] : nullptr);
         return true;
     }
@@ -2658,8 +2682,8 @@ class Vulkan final : public Gpu::Backend, private Batch
         Vulkan &gpu;
         const bool open = gpu.active, with_depth = gpu.has_depth;
         const Gpu::Surface target = gpu.target, depth = gpu.depth;
-        Gpu::Surface textures[8];
-        bool used[8];
+        Gpu::Surface textures[Gpu::State::Samplers];
+        bool used[Gpu::State::Samplers];
         explicit BatchKeeper(Vulkan &gpu) : gpu(gpu)
         {
             std::copy(std::begin(gpu.bound), std::end(gpu.bound), textures);
@@ -2668,7 +2692,7 @@ class Vulkan final : public Gpu::Backend, private Batch
         ~BatchKeeper()
         {
             if (!open || gpu.active || !gpu.Begin(target, with_depth ? &depth : nullptr)) return;
-            for (unsigned i = 0; i < 8; ++i) gpu.SetTexture(i, used[i] ? &textures[i] : nullptr);
+            for (unsigned i = 0; i < Gpu::State::Samplers; ++i) gpu.SetTexture(i, used[i] ? &textures[i] : nullptr);
         }
     };
     bool Present(const unsigned char *bits, int w, int h, int canvas_width, int canvas_height)

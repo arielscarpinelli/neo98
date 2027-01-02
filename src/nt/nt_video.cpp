@@ -12,7 +12,10 @@ struct ModeInformation    // VIDEO_MODE_INFORMATION
     unsigned color_bits[3], masks[3], attributes = 3, bitmap_width, bitmap_height, driver = 0;
 };
 static_assert(sizeof(ModeInformation) == 80);
-static const unsigned short sizes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 1024}};
+static const unsigned short sizes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 1024},
+                                         // Those of older games and of the 3dfx card, behind the one it starts with.
+                                         {320, 200}, {320, 240}, {400, 256}, {400, 300}, {512, 256}, {512, 384}, {640, 200}, {640, 350},
+                                         {640, 400}, {856, 480}, {960, 720}};
 static std::vector<ModeInformation> Modes()
 {
     std::vector<ModeInformation> all;
