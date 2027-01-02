@@ -513,7 +513,11 @@ class Kernel
     unsigned OpenGLControl(Thread &thread, const ObjectRef &program, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
     void ShowOpenGL(const OpenGL::Picture &picture);
     unsigned XDrvEscape(Thread &, const unsigned *), XDrvSetGammaRamp(Thread &, const unsigned *), XDrvEnableDevice(Thread &, const unsigned *);
-    std::function<void()> unshown;    // shows the last picture of OpenGL, which came too soon after another
+    // Glide: nt_glide.cpp.
+    friend class GlideMachine;
+    ObjectRef NewGlideProgram();    // null without a GPU
+    unsigned GlideControl(Thread &thread, const ObjectRef &program, unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
+    std::function<void()> unshown;    // shows the last picture of OpenGL or Glide, which came too soon after another
     unsigned XDrvEnableDriver(Thread &, const unsigned *), XDrvGetDirectDrawInfo(Thread &, const unsigned *), XDrvEnableDirectDraw(Thread &, const unsigned *),
         XDrvDisableDirectDraw(Thread &, const unsigned *), XDdGetDriverInfo(Thread &, const unsigned *), XDdWaitForVerticalBlank(Thread &, const unsigned *),
         XDdCanCreateSurface(Thread &, const unsigned *), XDdMapMemory(Thread &, const unsigned *), XDdFlip(Thread &, const unsigned *),

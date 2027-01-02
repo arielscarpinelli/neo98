@@ -427,6 +427,19 @@ OpenGL:
   OPENGL32.DLL.
 - The demo of Quake III Arena runs in a window and on the whole screen.
 
+Glide:
+
+- GLIDE2X.DLL (`tools/nt_glide_driver.cpp`) is ours, as the driver of a 3dfx card was
+  the vendor's, and `tools/nt_window.py` puts it on the disk. Calls that only change
+  the state or draw wait in a list with their vertices; the next one that answers
+  takes them along to `\Device\NeoGlide` (`src/nt/nt_glide.cpp`), where they end in
+  the card of Neo98 (`src/glide_context.cpp`).
+- The card takes the whole screen in a mode of 16 bits: 640 by 480, 800 by 600, 1024
+  by 768 or 1280 by 1024 points, the ones the display driver has.
+- `NEO98_UNCAPPED=1` leaves out the wait for the blank, and `NEO98_NO_GLIDE=1` the
+  card: programs then do not find it.
+- The second demo of Descent 3 runs.
+
 Left out, and needed later:
 
 - Recording, the volume control of the tray (there is no mixer device), and the
@@ -434,7 +447,10 @@ Left out, and needed later:
 - DirectSound mixes about 250 ms ahead, as it does over any driver of WINMM.DLL.
 - OpenGL: the extensions newer games ask for (compressed textures, cube maps, vertex
   buffers, programs for vertices and fragments), which Riddick needs, and
-  `WGL_EXT_swap_control`. Glide is not there yet.
+  `WGL_EXT_swap_control`.
+- Glide: the smaller modes of the card, pictures larger than the mode
+  (`NEO98_GLIDE_SCALE`), and programs that bring a GLIDE2X.DLL of their own, which
+  Windows XP finds first.
 - Overlays and video ports of DirectDraw; shader model 3 of Direct3D. On Linux
   NeoXP builds with the Vulkan backend of Neo98, but was not run with it yet.
 - Joysticks, and recording through DirectShow.

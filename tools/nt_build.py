@@ -22,7 +22,7 @@ def apart(builder):
 
 
 @apart
-def build(source, target, tool, out, subsystem='windows', library=False):
+def build(source, target, tool, out, subsystem='windows', library=False, include=None):
     """The import libraries come from the declarations in nt_gui.h."""
     libraries = []
     text = (ROOT / 'tools/nt_gui.h').read_text()
@@ -40,7 +40,7 @@ def build(source, target, tool, out, subsystem='windows', library=False):
     subprocess.run([tool('clang', 'llvm'), '--target=i686-pc-windows-msvc', '-march=pentium3', '-O1', '-ffreestanding', '-fno-builtin',
                     '-mno-stack-arg-probe', '-fno-stack-protector', '-fshort-wchar', '-Wall',
                     *(['-std=c++20', '-fno-exceptions', '-fno-rtti', '-Xclang', '-fno-threadsafe-statics'] if source.suffix == '.cpp' else []),
-                    '-c', str(source), '-o', str(compiled)], check=True)
+                    *(['-I', str(include)] if include else []), '-c', str(source), '-o', str(compiled)], check=True)
     # A library can be moved; a program of the tests stays where it is linked.
     place = ['/dll'] if library else ['/fixed', '/base:0x400000']
     subprocess.run([tool('lld-link', 'lld'), '/nologo', f'/subsystem:{subsystem},5.01', '/entry:Main', '/nodefaultlib', '/safeseh:no',
@@ -91,7 +91,23 @@ def sound_driver(disk, tool, out):
     build(ROOT / 'tools/nt_sound_driver.c', disk / 'WINDOWS/system32/neosound.drv', tool, out, library=True)
 
 
+def glide_exports(target):
+    """The functions of GLIDE2X.DLL with their numbers, which all lead to Enter."""
+    lines = []
+    for name, number, size in re.findall(r'\{"(\S+)", (\w+), (\d+)\}', (ROOT / 'src/win98_glide_exports.h').read_text()):
+        if number == 'guFogTableIndexToW':
+            function = '_FogTableIndexToW@4'
+        else:
+            lines.append(f'extern "C" __declspec(naked) void Glide_{number}() {{ asm volatile("leal 4(%%esp), %%eax\\n\\tpushl %%eax\\n\\tpushl %0\\n\\t'
+                         f'calll _Enter@8\\n\\tretl ${size}" :: "i"(Win98Glide::{number})); }}')
+            function = f'_Glide_{number}'
+        lines.append(f'#pragma comment(linker, "/export:{name}={function}")')
+    target.write_text('\n'.join(lines) + '\n')
+
+
 def drivers(disk, tool, out):
-    """Puts the drivers that live in programs on a disk: sound and OpenGL."""
+    """Puts the drivers that live in programs on a disk: sound, OpenGL and Glide."""
     sound_driver(disk, tool, out)
     build(ROOT / 'tools/nt_opengl_driver.cpp', disk / 'WINDOWS/system32/neogl32.dll', tool, out, library=True)
+    glide_exports(out / 'nt_glide_exports.inc')
+    build(ROOT / 'tools/nt_glide_driver.cpp', disk / 'WINDOWS/system32/glide2x.dll', tool, out, library=True, include=out)

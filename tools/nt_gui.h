@@ -62,6 +62,8 @@ KERNEL32 unsigned STD WaitForMultipleObjects(unsigned, const HANDLE *, int, unsi
 KERNEL32 unsigned STD GetTickCount(void);
 KERNEL32 int STD GetExitCodeThread(HANDLE, unsigned *);
 KERNEL32 void STD GetSystemInfo(void *);
+KERNEL32 HANDLE STD LoadLibraryW(const WCHAR *);
+KERNEL32 void *STD GetProcAddress(HANDLE, const char *);
 KERNEL32 void *STD VirtualAlloc(void *, unsigned, unsigned, unsigned);
 KERNEL32 int STD VirtualProtect(void *, unsigned, unsigned, unsigned *);
 KERNEL32 int STD VirtualFree(void *, unsigned, unsigned);

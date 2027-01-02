@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""OpenGL, DirectDraw, Direct3D, DirectSound, DirectInput and DirectShow in an installed Windows XP.
+"""Glide, OpenGL, DirectDraw, Direct3D, DirectSound, DirectInput and DirectShow in an installed Windows XP.
 
     build/analysis-venv/bin/python tools/test_nt_directx.py [--disk FOLDER]
 
-Runs tools/nt_directx.c, tools/nt_ddraw.c, tools/nt_opengl.c and the pyramids of Neo98 in Direct3D
+Runs tools/nt_directx.c, tools/nt_ddraw.c, tools/nt_opengl.c, tools/nt_glide.c and the pyramids of Neo98 in Direct3D
 7, 8 and 9, each on its own copy of a disk whose welcome wizard is done and
 whose one user has no password. Takes a minute. Skipped where there is no such
 disk; without a GPU backend Direct3D is left out.
@@ -87,13 +87,15 @@ def main():
             steps += ['500 key 1e', f'100 move {300 + 20 * n} {200 + 10 * n}', f'100 click {310 + 20 * n} {210 + 10 * n}']
         steps += [f'1500 screen {work / str(n)}.bmp' for n in range(PICTURES)] + ['22000 end']
         draws = [f'500 screen {work / f"draw{n}"}.bmp' for n in range(DRAWN)] + ['4000 end']
-        with ThreadPoolExecutor() as pool:
+        with ThreadPoolExecutor(3) as pool:    # more at once, and the desktop is late for what the script types
             others, drawing = pool.submit(run, 'others', 'nt_directx.c', steps), pool.submit(run, 'draw', 'nt_ddraw.c', draws)
             turns = [f'500 screen {work / f"turn{n}"}.bmp' for n in range(TURNS)] + ['500 end']
             turning = pool.submit(run, 'turn', None, turns)
             quarters = [f'300 screen {work / f"gl{n}"}.bmp' for n in range(QUARTERS)] + ['500 end']
             quartering = pool.submit(run, 'opengl', 'nt_opengl.c', quarters)
-            log, drawn, turned, opened = others.result(), drawing.result(), turning.result(), quartering.result()
+            glides = [f'300 screen {work / f"glide{n}"}.bmp' for n in range(QUARTERS)] + ['500 end']
+            gliding = pool.submit(run, 'glide', 'nt_glide.c', glides)
+            log, drawn, turned, opened, glided = (each.result() for each in (others, drawing, turning, quartering, gliding))
         sound = work / 'others/sound.wav'
         report(drawn)
         check('DIRECTDRAW END\n' in drawn, 'DirectDraw comes to its end')
@@ -104,8 +106,13 @@ def main():
               'then the green one with the blue square')
         check(colors and tuple(colors[-1][0]) != (640, 480), 'the desktop has its size again')
         if any('no GPU backend' in line for line in turned):
-            print('  --   Direct3D and OpenGL left out: no GPU backend')
+            print('  --   Direct3D, OpenGL and Glide left out: no GPU backend')
         else:
+            report(glided)
+            check('GLIDE END\n' in glided, 'Glide comes to its end')
+            looks = [points(work / f'glide{n}.bmp') for n in range(QUARTERS) if (work / f'glide{n}.bmp').exists()]
+            check(sum(tuple(size) == (640, 480) and all(data.count(face * 300) >= 230 for face in FACES) for size, data in looks) >= 6,
+                  'the card shows four quarters, the last time too')
             report(opened)
             check('OPENGL END\n' in opened, 'OpenGL comes to its end')
             looks = [points(work / f'gl{n}.bmp') for n in range(QUARTERS) if (work / f'gl{n}.bmp').exists()]
@@ -134,7 +141,7 @@ def main():
         # a stop cuts that off.
         check(sound.exists() and 0.6 <= longest_tone(sound) <= 1.2, '441 Hz is heard from DirectSound without a break')
         if failed:
-            print(''.join(drawn[-25:] + log[-25:] + opened[-25:]))
+            print(''.join(drawn[-25:] + log[-25:] + opened[-25:] + glided[-25:]))
     finally:
         shutil.rmtree(work)
     print('NT DIRECTX', 'FAIL' if failed else 'PASS')

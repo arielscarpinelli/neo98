@@ -176,7 +176,12 @@ template <unsigned Number> __declspec(naked) void Function()
     asm volatile("leal 4(%%esp), %%eax\n\tpushl %%eax\n\tpushl %0\n\tcalll _Enter@8\n\tretl %1" ::"i"(Number), "i"(OpenGL::ArgumentBytes(Number)));
 }
 template <typename Number, Number... Value> struct Sequence {};
-template <unsigned... Number> static void Fill(Sequence<unsigned, Number...>) { ((table[1 + Number] = unsigned(&Function<Number>)), ...); }
+template <unsigned... Number> static void Fill(Sequence<unsigned, Number...>)
+{
+    void (*const functions[])() = {&Function<Number>...};
+    for (unsigned i = 0; i < sizeof...(Number); ++i)
+        table[1 + i] = unsigned(functions[i]);
+}
 template <unsigned... Index> static unsigned Extension(Sequence<unsigned, Index...>, const char *name)
 {
     static void (*const functions[])() = {&Function<OpenGL::Extensions[Index].entry>...};
