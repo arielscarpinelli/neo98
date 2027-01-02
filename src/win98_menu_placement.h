@@ -16,11 +16,10 @@ inline bool Candidate(const Rect&work,const Rect&exclude,S width,S height,Point 
 }
 // USER, work-area and exclusion placement after alignment. Past the right
 // edge a menu opens to the left of its point; the one of a menu bar or of the
-// icon of a caption (FromBar) only moves as far as it has to.
-constexpr W FromBar=0x8000;
-inline Point Place(const Rect&work,Point position,S width,S height,const Rect*avoid,W flags,W&animation){
+// icon of a caption (shift) only moves as far as it has to.
+inline Point Place(const Rect&work,Point position,S width,S height,const Rect*avoid,W flags,W&animation,bool shift=false){
  Point original=position;Rect exclude=avoid?*avoid:Rect{position.x,position.y,position.x,position.y};if(avoid)Intersection(exclude,work);
- if(S(position.x+width)>work.right){if(!(flags&(4|FromBar))&&S(position.x-width)>=work.left)position.x=S(position.x-width);else position.x=S(work.right-width);if(animation&0xc00)animation=W((animation&~0xc00)^0x800);}
+ if(S(position.x+width)>work.right){if(!(flags&4)&&!shift&&S(position.x-width)>=work.left)position.x=S(position.x-width);else position.x=S(work.right-width);if(animation&0xc00)animation=W((animation&~0xc00)^0x800);}
  if(position.x<work.left){if(!(flags&4)&&S(position.x+width)<=work.right)position.x=S(position.x+width);else position.x=work.left;if(animation&0xc00)animation=W((animation&~0xc00)^0x400);}
  if(S(position.y+height)>work.bottom){if(!(flags&0x10)&&S(position.y-height)>=work.top)position.y=S(position.y-height);else position.y=S(work.bottom-height);if(animation&0x3000)animation=W((animation&~0x3000)^0x2000);}
  if(position.y<work.top){if(!(flags&0x10)&&S(position.y+height)<=work.bottom)position.y=S(position.y+height);else position.y=work.top;if(animation&0x3000)animation=W((animation&~0x3000)^0x1000);}

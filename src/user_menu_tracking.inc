@@ -390,8 +390,8 @@ unsigned ContinueBarSession(){
    const MT::Rect exclude={MT::S(o.x+from.left),MT::S(o.y+from.top),MT::S(o.x+from.right),MT::S(o.y+from.bottom)};
    popup_environment.creating_bar=bar_session.bar;popup_environment.creating_index=at>=0?unsigned(at):0xffffu;
    // TPM_VERTICAL: above or below first, beside it only then.
-   bar_session.track_flags=0x40|Win98MenuPlacement::FromBar|(at==BarSystem?0x200:0);bar_session.phase=1;
-   bar_session.result=MT::Track(popup_environment,menu,owner,{exclude.left,exclude.bottom},bar_session.track_flags,&exclude);
+   bar_session.track_flags=0x40|(at==BarSystem?0x200:0);bar_session.phase=1;
+   bar_session.result=MT::Track(popup_environment,menu,owner,{exclude.left,exclude.bottom},bar_session.track_flags,&exclude,12,true);
    bar_session.phase=0;
    popup_environment.creating_bar=popup_environment.creating_index=0;
    if(!bar_session.again)break;       // a command, a click outside, ALT
