@@ -179,7 +179,10 @@ unsigned Direct3DDriver::Import(unsigned surface, unsigned depth)
         return 0;
     const unsigned record = known.address;
     Fill(surface, record);
-    known.moves = Read32(record + H::SurfaceLocal::Caps) & Chain;
+    if (Read32(record + H::SurfaceLocal::Caps) & Chain)
+        chains[surface] = record;
+    else
+        chains.erase(surface);
     // The shared code goes down the mip levels by the first attached mip map.
     // Here the other faces of a cube, which are mip maps too, may come before
     // the next level.
@@ -222,9 +225,9 @@ unsigned Direct3DDriver::Known(unsigned surface)
 void Direct3DDriver::Refresh()
 {
     // A flip exchanges the memory of the surfaces of a chain.
-    for (const auto &[surface, record] : records)
-        if (record.moves)
-            Fill(surface, record.address);
+    // There can be thousands of textures beside them, and this is asked at each draw.
+    for (const auto &[surface, record] : chains)
+        Fill(surface, record);
 }
 void Direct3DDriver::Drop(unsigned surface)
 {
@@ -244,6 +247,7 @@ void Direct3DDriver::Drop(unsigned surface)
             context.z = 0;
     }
     records.erase(found);
+    chains.erase(surface);
     Free(record);
 }
 unsigned Direct3DDriver::MakeSurfaces(unsigned data)

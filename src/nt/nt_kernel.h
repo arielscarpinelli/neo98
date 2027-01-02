@@ -513,6 +513,12 @@ class Kernel
     unsigned driver_entry = 0, display_table = 0;
     std::vector<unsigned> display_calls;
     unsigned long long flip_done = 0;    // when the last flip is seen
+    unsigned long long picture_time = 0, unseen_time = 0;    // when the screen got its picture, and when the last of the others came
+    std::vector<unsigned> unseen;    // places of pictures that are with the GPU alone; the last is the newest
+    void ShowPicture(unsigned place);
+    void FetchPicture(unsigned place);
+    void SettlePictures();
+    unsigned long long RunPictures();    // when it wants to be asked again
     void StartWin32k(Thread &thread);
     void MakeSecurityExports();
     Module *LoadModule(const std::string &name, unsigned &status);

@@ -146,7 +146,8 @@ Direct3DDriver *Kernel::Graphics(Thread &thread)
         direct3d->screen = screen.base;
         direct3d->video_bytes = VideoBytes;
         direct3d->mode = [this](int &width, int &height, int &depth) { width = int(screen.width), height = int(screen.height), depth = int(screen.bits); };
-        direct3d->shown = [this] { return screen.memory->bytes + screen.start; };
+        // For the program its last picture is on the screen, seen or not.
+        direct3d->shown = [this] { return screen.memory->bytes + (unseen.empty() ? screen.start : unseen.back()); };
         direct3d->log = [this](const std::string &text) { Log(text); };
         direct3d->trace = options.trace || getenv("NEOXP_TRACE_D3D");
     }
@@ -159,9 +160,12 @@ template <unsigned Call> unsigned Kernel::XDdDirect3D(Thread &thread, const unsi
 {
     // A surface can go after its program, in another one.
     if constexpr (Call == Direct3DDriver::DestroySurface)
+    {
+        SettlePictures();
         for (const auto &[id, driver] : graphics)
             if (driver->Knows(system->Get<unsigned>(a[0] + 4)))
                 return driver->Answer(Direct3DDriver::DestroySurface, a[0]);
+    }
     auto *driver = Graphics(thread);
     return driver ? driver->Answer(Direct3DDriver::Entry(Call), a[0]) : unsigned(NotHandled);
 }
@@ -230,6 +234,40 @@ unsigned Kernel::XDdLock(Thread &, const unsigned *a)
     system->Put(a[0] + 0x20, 0u);
     return NotHandled;    // DXG.SYS works out the address
 }
+void Kernel::ShowPicture(unsigned place)
+{
+    FetchPicture(place);
+    const std::lock_guard guard(screen_lock);
+    screen.start = place;
+}
+void Kernel::FetchPicture(unsigned place)
+{
+    Gpu::Surface surface;
+    surface.bits = screen.memory->bytes + place;
+    if (Direct3DDriver::gpu_backend)
+        Direct3DDriver::gpu_backend->Sync(surface, false);
+}
+// All pictures go to memory, and the last one to the screen: others may draw
+// there from now on.
+void Kernel::SettlePictures()
+{
+    if (unseen.empty())
+        return;
+    const auto places = std::exchange(unseen, {});
+    for (const unsigned place : places)
+        FetchPicture(place);
+    ShowPicture(places.back());
+}
+unsigned long long Kernel::RunPictures()
+{
+    if (unseen.empty())
+        return ~0ull;
+    const auto due = unseen_time + Frame;
+    if (InterruptTime() < due)
+        return due;
+    SettlePictures();
+    return ~0ull;
+}
 unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
 {
     // (DirectDraw, surface shown, surface to show, flags; result, ...)
@@ -248,11 +286,25 @@ unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
     const unsigned place = system->Get<unsigned>(target + 8);
     if (place >= VideoBytes)
         return system->Put(a[0] + 16, unsigned(WrongMemory)), Handled;
-    if (auto *driver = Graphics(thread))
-        driver->Show(screen.memory->bytes + place);
+    // The monitor shows a picture for a while, and one that is gone before that
+    // is never seen: it stays with the GPU, as bringing it to memory can take
+    // longer than drawing it. Only a program that does not wait for the blank
+    // is that fast: the first picture after each blank is always shown.
+    if (Graphics(thread) && time / Frame == picture_time / Frame)
     {
-        const std::lock_guard guard(screen_lock);
-        screen.start = place;
+        Direct3DDriver::gpu_backend->Flush();
+        const bool first = unseen.empty();
+        std::erase(unseen, place);
+        unseen.push_back(place);
+        unseen_time = time;
+        if (first)
+            Kick();    // the supervisor looks after the last one
+    }
+    else
+    {
+        std::erase(unseen, place);
+        ShowPicture(place);
+        picture_time = time;
     }
     flip_done = (time / Frame + 1) * Frame;
     system->Put(a[0] + 16, 0u);

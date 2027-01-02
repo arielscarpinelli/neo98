@@ -1,16 +1,29 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Builds the small Windows programs of NeoXP's tests with LLVM alone."""
+import functools
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def apart(builder):
+    """Tests run beside each other: what comes between source and program gets a folder of its own."""
+    @functools.wraps(builder)
+    def run(*arguments, **options):
+        *arguments, out = arguments
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out, prefix='build-') as folder:
+            return builder(*arguments, Path(folder), **options)
+    return run
+
+
+@apart
 def build(source, target, tool, out, subsystem='windows', library=False):
     """The import libraries come from the declarations in nt_gui.h."""
-    out.mkdir(parents=True, exist_ok=True)
     libraries = []
     text = (ROOT / 'tools/nt_gui.h').read_text()
     for name_of_library in ('NTDLL', 'KERNEL32', 'USER32', 'GDI32', 'NETAPI32', 'ADVAPI32', 'WINMM', 'WS2_32', 'SETUPAPI', 'DSOUND', 'DDRAW', 'DINPUT8', 'OLE32'):
@@ -43,13 +56,13 @@ PYRAMIDS = {
 }
 
 
+@apart
 def pyramids(disk, tool, out):
     """Puts the programs on a disk and C:\\PYRAMIDS.BAT, which runs them in turn."""
     names = {'KERNEL32': ('LoadLibraryA@4', 'GetProcAddress@8', 'ExitProcess@4', 'Sleep@4'),
              'USER32': ('RegisterClassA@4', 'CreateWindowExA@48', 'DefWindowProcA@16', 'ShowWindow@8', 'SetForegroundWindow@4',
                         'GetSystemMetrics@4', 'PeekMessageA@20', 'TranslateMessage@4', 'DispatchMessageA@4', 'PostQuitMessage@4'),
              'NTDLL': ('NtDisplayString@4', 'memcpy', 'memset')}
-    out.mkdir(parents=True, exist_ok=True)
     libraries = []
     for library, functions in names.items():
         definition, made = out / f'pyramid-{library}.def', out / f'pyramid-{library}.lib'

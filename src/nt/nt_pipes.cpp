@@ -554,7 +554,7 @@ unsigned Kernel::NtQueryTimer(Thread &, const unsigned *a)    // (timer, class, 
 unsigned long long Kernel::RunUserTimers()
 {
     const auto time = InterruptTime();
-    unsigned long long next = ~0ull;
+    unsigned long long next = RunPictures();
     for (size_t i = 0; i < user_timers.size();)
     {
         const auto timer = user_timers[i].lock();

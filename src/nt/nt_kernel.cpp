@@ -707,6 +707,7 @@ void Kernel::FinishProcess(Process &process)
             spent.push_back(one);
     LeaveJob(process);
     LeaveNetwork(process);
+    SettlePictures();
     graphics.erase(process.id);
     // Its handles are closed. They go at the end of this function, when the
     // table is empty already: what they let go may look at it.

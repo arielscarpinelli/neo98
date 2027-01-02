@@ -386,7 +386,12 @@ DirectX:
   Direct3D on, the driver does the blits too.
 - Compressed textures in system memory are described by the bytes of a row of
   blocks and the number of such rows, those in video memory by their points.
-- 3DMark03 starts, and its first game test looks right.
+- A picture comes from the GPU to memory only if the monitor gets to show it: the
+  first one after each blank, and the last one when a program stops. A program
+  that does not wait for the blank draws the others for nobody. One that waits
+  has each of its pictures copied.
+- 3DMark2000 runs all its tests. 3DMark03 starts, and its first game test looks
+  right.
 - DirectSound, DirectInput and DirectShow are the original ones and need nothing
   of their own. `tools/test_nt_directx.py` plays a tone, reads keys and the
   mouse, plays a WAV, `clock.avi` and a WMA, and flips and blits with

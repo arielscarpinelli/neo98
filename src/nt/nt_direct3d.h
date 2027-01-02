@@ -39,7 +39,6 @@ class Direct3DDriver
     unsigned Answer(Entry entry, unsigned data);
     bool Knows(unsigned surface) const { return records.contains(surface); }
     // The picture the GPU has for these bytes goes into them.
-    void Show(const unsigned char *bits) { HalSync(bits, false); }
     static void Describe(unsigned *caps, unsigned &flags);    // DDNTCORECAPS and the flags of DD_HALINFO
     static unsigned FourCCs(unsigned *codes);    // at most five
     static Gpu::Backend *gpu_backend;
@@ -74,7 +73,7 @@ class Direct3DDriver
     void PaceFrame() {}    // only a flip waits for the screen
     unsigned Call(unsigned, const unsigned *, unsigned) { return 1; }    // the parser of unknown commands: not asked
     // Surfaces: the records of Windows 98 for a DD_SURFACE_LOCAL.
-    struct Record { unsigned address = 0, pass = 0; bool moves = false; };
+    struct Record { unsigned address = 0, pass = 0; };
     void Fill(unsigned surface, unsigned record);
     unsigned Import(unsigned surface, unsigned depth = 0);
     unsigned Known(unsigned surface);
@@ -89,6 +88,7 @@ class Direct3DDriver
     std::function<void(const char *)> log;
     bool trace_calls = false;
     std::unordered_map<unsigned, Record> records;
+    std::unordered_map<unsigned, unsigned> chains;    // the records of the surfaces a flip can move
     unsigned pass = 0, block = 0, traced = 0;    // block: the arguments with the records in them
 };
 } // namespace Nt

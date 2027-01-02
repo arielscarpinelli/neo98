@@ -74,6 +74,7 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
             unsigned mode;
             if (!memory->Get(in, mode) || (mode &= 0x3fffffff) >= modes.size())
                 return InvalidParameter;
+            SettlePictures();
             const std::lock_guard guard(screen_lock);
             screen.mode = mode;
             screen.start = 0;

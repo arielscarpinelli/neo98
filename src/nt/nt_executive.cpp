@@ -246,7 +246,10 @@ unsigned Kernel::XExReleaseResourceLite(Thread &thread, const unsigned *a)
     }
     else
         Log("released, but not held: a resource at " + Where(Get(Reg::Eip)));
-    Wake();
+    // The table and this call hold the resource; any more are threads that wait
+    // for it. Most are released with nobody waiting, thousands of times a frame.
+    if (resource.use_count() > 2)
+        Wake();
     return 0;
 }
 unsigned Kernel::XExIsResourceAcquiredExclusiveLite(Thread &thread, const unsigned *a) { return ResourceAt(raw, a[0])->owner == &thread; }
