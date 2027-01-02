@@ -76,7 +76,7 @@ void mainCRTStartup(void)
                                  1, 0xc00f0000, 0x90e40000, 1, 0xd00f0000, 0x90e40001, 0xffff};
     static const unsigned char corner[6] = {0, 1, 2, 2, 1, 3};
     D3DPRESENT_PARAMETERS present; IDirect3D9 *d3d; IDirect3DVertexBuffer9 *buffer, *second; IDirect3DIndexBuffer9 *index[2];
-    IDirect3DVertexDeclaration9 *declaration; IDirect3DVertexShader9 *program; IDirect3DTexture9 *orange, *blue, *drawn; IDirect3DSurface9 *surface;
+    IDirect3DVertexDeclaration9 *declaration; IDirect3DVertexShader9 *program; IDirect3DTexture9 *orange, *blue, *drawn, *large; IDirect3DSurface9 *surface;
     IDirect3D9 *(WINAPI *create)(UINT); void *bits; DWORD started;
     const HWND window = CreateWindowExA(0, "STATIC", "vertices", WS_POPUP | WS_VISIBLE, 0, 0, Size, Size, 0, 0, 0, 0);
     report = CreateFileA("C:\\SPARSE.TXT", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
@@ -171,6 +171,19 @@ void mainCRTStartup(void)
     IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)drawn); half(0, 1);
     check(IDirect3DDevice9_EndScene(dev), 35); picture("drawn-into");
+    /* A target the depth buffer, which is not used, does not cover. */
+    IDirect3DDevice9_SetTexture(dev, 0, 0);
+    check(IDirect3DDevice9_CreateTexture(dev, Size * 4, Size * 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &large, 0), 23);
+    check(IDirect3DTexture9_GetSurfaceLevel(large, 0, &surface), 24);
+    check(IDirect3DDevice9_ColorFill(dev, surface, 0, 0xffffffff), 25);
+    begin();
+    check(IDirect3DDevice9_SetRenderTarget(dev, 0, surface), 26);
+    IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    half(0, 0); half(0, 1);
+    check(IDirect3DDevice9_SetRenderTarget(dev, 0, target), 28);
+    IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)large); half(0, 0); half(0, 1);
+    check(IDirect3DDevice9_EndScene(dev), 35); picture("small-depth");
     /* How long many of these draws take; for reading, not for passing. */
     IDirect3DDevice9_SetTexture(dev, 0, 0);
     IDirect3DDevice9_SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);

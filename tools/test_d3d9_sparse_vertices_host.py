@@ -10,7 +10,7 @@ with an FVF, a declaration and a vertex shader, with indices of 16 and 32 bits,
 from a base vertex, and with vertices that change between two draws. The driver
 also keeps the textures of the draw before while nothing can have changed them:
 the fixture changes the texture, its contents, and draws into it between two
-draws. Its depth buffer is D24X8. The time of 4000 such draws is printed, not
+draws. Its depth buffer is D24X8, and smaller than one of its targets. The time of 4000 such draws is printed, not
 judged. The test runs on the DirectX 9 copy of tools/dx9_tree.py, or on --tree DIR.
 
     build/analysis-venv/bin/python tools/test_d3d9_sparse_vertices_host.py [--no-build] [--binary HOST] [--tree DIR]
@@ -40,7 +40,8 @@ LEFT, RIGHT = 0xff8000, 0x0080ff
 WANTED = {f'{way}-{bits}{base}': (RIGHT, LEFT) if base else (LEFT, RIGHT)
           for way in ('fvf', 'declaration', 'shader') for bits in (16, 32) for base in ('', '-base')}
 WANTED |= {'changed': (RIGHT, 0xff00ff), 'textures': (LEFT, RIGHT), 'new-contents': (RIGHT, LEFT),
-           'drawn-into': (LEFT, RIGHT), 'many': (LEFT, RIGHT)}
+           # The middle of the larger target, which is in its right half.
+           'drawn-into': (LEFT, RIGHT), 'small-depth': (RIGHT, RIGHT), 'many': (LEFT, RIGHT)}
 
 
 def near(pixel, wanted):

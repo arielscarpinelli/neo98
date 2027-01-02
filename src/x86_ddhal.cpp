@@ -3317,7 +3317,10 @@ bool Application::HalBeginBatch(HalContext &c)
         }
         return false;
     }
-    const bool has_z = c.z && HalSurfaceView(c.z, z) && z.depth;
+    // A depth buffer has to cover the target. A smaller one is left over from
+    // another target while the Z test is off (3DMark05 scales its picture down
+    // through its shadow map that way); a GPU would draw only what it covers.
+    const bool has_z = c.z && HalSurfaceView(c.z, z) && z.depth && z.width >= target.width && z.height >= target.height;
     const bool begun = gpu_backend->Begin(target, has_z ? &z : nullptr);
     if (!begun && log && getenv("NEO98_TRACE_DDHAL_TARGET"))
     {
