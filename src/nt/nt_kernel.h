@@ -7,6 +7,7 @@
 // sleep and another thread goes on. So a thread is a set of registers and a
 // state, and a kernel stack is not needed until original kernel code runs.
 #pragma once
+#include "nt_direct3d.h"
 #include "nt_image.h"
 #include "nt_memory.h"
 #include "nt_registry.h"
@@ -23,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 namespace Nt
 {
 struct Thread;
@@ -485,6 +487,11 @@ class Kernel
     // DirectDraw: nt_display.cpp.
     unsigned DisplayEntry(unsigned original);
     void MakeDisplayCalls();
+    Direct3DDriver *Graphics(Thread &thread);
+    template <unsigned Call> unsigned XDdDirect3D(Thread &, const unsigned *);
+    template <unsigned... Call> void MakeDirect3DCalls(std::integer_sequence<unsigned, Call...>);
+    std::shared_ptr<Direct3DDriver::Shared> direct3d;
+    std::unordered_map<unsigned, std::shared_ptr<Direct3DDriver>> graphics;    // by process
     void SleepUntil(Thread &thread, unsigned long long time);
     unsigned XDrvEnableDriver(Thread &, const unsigned *), XDrvGetDirectDrawInfo(Thread &, const unsigned *), XDrvEnableDirectDraw(Thread &, const unsigned *),
         XDrvDisableDirectDraw(Thread &, const unsigned *), XDdGetDriverInfo(Thread &, const unsigned *), XDdWaitForVerticalBlank(Thread &, const unsigned *),

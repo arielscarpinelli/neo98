@@ -46,6 +46,7 @@ thread_local Kernel::Outcome Kernel::outcome;
 Kernel::Kernel(Options given) : options(std::move(given)) {}
 Kernel::~Kernel()
 {
+    graphics.clear();    // the GPU gives its pictures back to memory that is still there
     held.clear();
     raw.clear();
     system_handles.clear();
@@ -703,6 +704,7 @@ void Kernel::FinishProcess(Process &process)
             spent.push_back(one);
     LeaveJob(process);
     LeaveNetwork(process);
+    graphics.erase(process.id);
     // Its handles are closed. They go at the end of this function, when the
     // table is empty already: what they let go may look at it.
     const auto closed = std::move(process.handles);

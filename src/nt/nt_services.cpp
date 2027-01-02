@@ -306,6 +306,21 @@ unsigned Kernel::NtFlushInstructionCache(Thread &, const unsigned *a)
         cpu->InvalidateCode(a[1] & ~0xfffu, ((a[1] & 0xfff) + a[2] + 0xfff) & ~0xfffu);
     return Success;
 }
+// Why a file is no image. KERNEL32.DLL goes by it: batch files and programs for
+// DOS and for Windows of 16 bits are started in other ways.
+static unsigned NotAnImage(const std::vector<unsigned char> &bytes)
+{
+    if (bytes.size() < 2 || bytes[0] != 'M' || bytes[1] != 'Z')
+        return 0xc000012f;    // STATUS_INVALID_IMAGE_NOT_MZ
+    unsigned at = 0;
+    if (bytes.size() >= 0x40)
+        memcpy(&at, &bytes[0x3c], sizeof at);
+    if (at < 0x40 || at >= bytes.size() - 1)
+        return 0xc0000130;    // STATUS_INVALID_IMAGE_PROTECT: for DOS
+    if (bytes[at] == 'N' && bytes[at + 1] == 'E')
+        return 0xc0000131;    // STATUS_INVALID_IMAGE_WIN_16
+    return bytes[at] == 'P' && bytes[at + 1] == 'E' ? unsigned(InvalidImage) : 0xc0000130;
+}
 unsigned Kernel::NtCreateSection(Thread &, const unsigned *a)
 {
     // (out, access, attributes, size, protection, kind, file)
@@ -344,9 +359,10 @@ unsigned Kernel::NtCreateSection(Thread &, const unsigned *a)
     {
         if (!a[6])
             return InvalidParameter;
+        const unsigned wrong = NotAnImage(bytes);
         section->image = Image::Parse(std::move(bytes), section->file);
         if (!section->image)
-            return InvalidImage;
+            return wrong;
         section->size = section->image->size;
     }
     else

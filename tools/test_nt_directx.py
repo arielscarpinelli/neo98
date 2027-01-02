@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""DirectDraw, DirectSound, DirectInput and DirectShow in an installed Windows XP.
+"""DirectDraw, Direct3D, DirectSound, DirectInput and DirectShow in an installed Windows XP.
 
     build/analysis-venv/bin/python tools/test_nt_directx.py [--disk FOLDER]
 
-Runs tools/nt_directx.c and tools/nt_ddraw.c, each on its own copy of a disk whose welcome wizard is done and
+Runs tools/nt_directx.c, tools/nt_ddraw.c and the pyramids of Neo98 in Direct3D
+7, 8 and 9, each on its own copy of a disk whose welcome wizard is done and
 whose one user has no password. Takes a minute. Skipped where there is no such
-disk.
+disk; without a GPU backend Direct3D is left out.
 """
 import argparse
 import array
@@ -25,7 +26,8 @@ import nt_build  # noqa: E402
 import test_nt_probe  # noqa: E402
 from test_nt_desktop import copy, points  # noqa: E402
 
-PICTURES, DRAWN = 7, 20
+PICTURES, DRAWN, TURNS = 7, 20, 60
+FACES = (b'\x00\x00\xff', b'\x00\xff\x00', b'\xff\x00\x00', b'\x00\xff\xff')    # red, green, blue, yellow
 
 
 def longest_tone(path):
@@ -61,13 +63,17 @@ def main():
         folder = work / name
         folder.mkdir()
         copy(options.disk, folder / 'c')
-        nt_build.build(ROOT / 'tools' / program, folder / 'c/DX.EXE', test_nt_probe.tool, runner.parent)
+        if program:
+            nt_build.build(ROOT / 'tools' / program, folder / 'c/DX.EXE', test_nt_probe.tool, runner.parent)
+        else:
+            nt_build.pyramids(folder / 'c', test_nt_probe.tool, runner.parent / 'pyramids')
         nt_build.sound_driver(folder / 'c', test_nt_probe.tool, runner.parent)
-        steps = ['20000 key 5b e down', '50 key 13', '50 key 5b e up', r'2000 type C:\\DX.EXE\n'] + steps
+        steps = ['20000 key 5b e down', '50 key 13', '50 key 5b e up', r'2000 type C:\\' + ('DX.EXE' if program else 'PYRAMIDS.BAT') + r'\n'] + steps
         (folder / 'script').write_text('\n'.join(steps) + '\n')
         done = subprocess.run([str(runner), '--system', '--keep', '--sound', str(folder / 'sound.wav'), '--script', str(folder / 'script'),
                                str(folder / 'c'), r'C:\WINDOWS\system32\smss.exe'], cwd=ROOT, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=200)
+        check(done.returncode == 0, f'the run of {name} ends well ({done.returncode})')
         return done.stdout.splitlines(keepends=True)
 
     def report(log):
@@ -83,7 +89,9 @@ def main():
         draws = [f'500 screen {work / f"draw{n}"}.bmp' for n in range(DRAWN)] + ['4000 end']
         with ThreadPoolExecutor() as pool:
             others, drawing = pool.submit(run, 'others', 'nt_directx.c', steps), pool.submit(run, 'draw', 'nt_ddraw.c', draws)
-            log, drawn = others.result(), drawing.result()
+            turns = [f'500 screen {work / f"turn{n}"}.bmp' for n in range(TURNS)] + ['500 end']
+            turning = pool.submit(run, 'turn', None, turns)
+            log, drawn, turned = others.result(), drawing.result(), turning.result()
         sound = work / 'others/sound.wav'
         report(drawn)
         check('DIRECTDRAW END\n' in drawn, 'DirectDraw comes to its end')
@@ -93,6 +101,22 @@ def main():
         check(any(data.count(b'\x00\xff\x00') > 250000 and data.count(b'\xff\x00\x00' * 100) >= 90 for data in full),
               'then the green one with the blue square')
         check(colors and tuple(colors[-1][0]) != (640, 480), 'the desktop has its size again')
+        if any('no GPU backend' in line for line in turned):
+            print('  --   Direct3D left out: no GPU backend')
+        else:
+            said = [line.strip() for line in turned if line.startswith('D3DPYR ')]
+            check(said.count('D3DPYR done=00000001') == len(nt_build.PYRAMIDS) and not any('fail' in line for line in said),
+                  f'{len(nt_build.PYRAMIDS)} pyramids in Direct3D 7, 8 and 9 come to their end')
+            # Each leaves the desktop's size and returns to it.
+            good, inside = [], False
+            for n in range(TURNS):
+                size, data = points(work / f'turn{n}.bmp')
+                if tuple(size) == (640, 480):
+                    if not inside:
+                        good.append(False)
+                    good[-1] |= sum(data.count(face * 20) > 100 for face in FACES) >= 2
+                inside = tuple(size) == (640, 480)
+            check(len(good) == len(nt_build.PYRAMIDS) and all(good), f'each is seen with two of its faces: {good}')
         report(log)
         check('DIRECTX END\n' in log, 'the program comes to its end')
         shown = [data for name in range(PICTURES) if (work / f'{name}.bmp').exists() for data in [points(work / f'{name}.bmp')[1]]

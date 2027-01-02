@@ -4,6 +4,7 @@
 // The text of NtDisplayString goes to the standard output, notes and the
 // trace to the standard error. The exit status is the program's, 125 when it
 // did not come to its end.
+#include "host_gpu.h"
 #include "../src/nt/nt_kernel.h"
 #include "host_net.h"
 #include "../src/sound.h"
@@ -55,6 +56,9 @@ int main(int count, char **arguments)
     const auto start = std::chrono::steady_clock::now();
     static HostNet::PosixSockets sockets;
     NetHost::Install(&sockets);
+    Nt::Direct3DDriver::gpu_backend = HostGpu::Install();
+    if (!Nt::Direct3DDriver::gpu_backend)
+        printf("| no GPU backend: no Direct3D\n");
     Nt::Kernel kernel(options);
     if (script && !kernel.LoadScript(script))
     {

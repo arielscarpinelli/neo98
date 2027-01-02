@@ -373,6 +373,12 @@ DirectX:
   functions of a driver with DirectDraw (`src/nt/nt_display.cpp`). There are
   128 MB of video memory; a flip moves the place the picture starts at, 60 times
   a second. Blits are done by DirectDraw itself, on the processor.
+- Direct3D 7, 8 and 9: the driver is the one of Neo98. The blocks of a call are the
+  same in both systems and only the records of the surfaces differ, so the code is
+  shared (`src/direct3d_hal.inc`) and `src/nt/nt_direct3d.cpp` keeps a record in the
+  form of Windows 98 for each surface of DXG.SYS. The GPU draws (Metal);
+  `NEO98_GPU=none` leaves Direct3D out, and `NEOXP_TRACE_D3D=1` logs its calls. With
+  Direct3D on, the driver does the blits too.
 - DirectSound, DirectInput and DirectShow are the original ones and need nothing
   of their own. `tools/test_nt_directx.py` plays a tone, reads keys and the
   mouse, plays a WAV, `clock.avi` and a WMA, and flips and blits with
@@ -383,7 +389,8 @@ Left out, and needed later:
 - Recording, the volume control of the tray (there is no mixer device), and the
   instruments of GM.DLS: notes are played by the plain voices of Neo98.
 - DirectSound mixes about 250 ms ahead, as it does over any driver of WINMM.DLL.
-- Direct3D: DXDIAG.EXE finds none. Overlays and video ports are missing too.
+- Overlays and video ports of DirectDraw; shader model 3 of Direct3D. On Linux the
+  GPU backend of Neo98 is not linked into NeoXP yet, so there is no Direct3D there.
 - Joysticks, and recording through DirectShow.
 - AcceptEx, multicast, raw sockets, IPv6, NetBIOS and shared folders.
   Internet Explorer 6 knows none of today's encryption, so most https pages will

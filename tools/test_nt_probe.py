@@ -50,6 +50,10 @@ def build_runner(env, window=False):
     sources = [ROOT / ('tools/nt_window.cpp' if window else 'tools/nt_run.cpp'), *sorted((ROOT / 'src/nt').glob('*.cpp')), ROOT / 'src/x86_cpu.cpp',
                ROOT / 'src/x86_cpu_unicorn.cpp', *(ROOT / 'src' / f'{part}.cpp' for part in ('sound_mixer', 'sound_synth', 'sound_microphone', 'pc_speaker')), ROOT / 'src/x86_address_space.cpp']
     flags, extra = ['-std=c++20', '-O2', '-g'], []
+    frameworks = []
+    if sys.platform == 'darwin':    # the GPU; Vulkan elsewhere is still to come
+        sources += [ROOT / 'tools/host_metal.mm', ROOT / 'src/d3d_shader_msl.cpp']
+        frameworks = ['-framework', 'Metal', '-framework', 'Foundation']
     sdl = {option: subprocess.check_output(['sdl2-config', option], text=True).split() if window else [] for option in ('--cflags', '--libs')}
     if fex:
         import build_fex_host
@@ -65,13 +69,13 @@ def build_runner(env, window=False):
         target = objects / (source.stem + '.o')
         if not target.exists() or target.stat().st_mtime < max(newest, source.stat().st_mtime):
             warnings = ['-Wall', '-Wextra'] if source.parent.name == 'nt' else ['-w']
-            own = [*sdl['--cflags'], '-DNEO98_MICROPHONE_WITHOUT_PERMISSION'] if source.name == 'nt_window.cpp' else []
+            own = [*sdl['--cflags'], '-DNEO98_MICROPHONE_WITHOUT_PERMISSION'] if source.name == 'nt_window.cpp' else ['-fobjc-arc'] if source.suffix == '.mm' else []
             subprocess.run(['clang++', *flags, *own, *warnings, '-c', str(source), '-o', str(target)], cwd=ROOT, env=env, check=True)
         return str(target)
     with ThreadPoolExecutor(4) as pool:
         compiled = list(pool.map(compile_one, sources))
     binary = objects / ('nt-window' if window else 'nt-run')
-    subprocess.run(['clang++', *compiled, *extra, *sdl['--libs'], str(library), '-Wl,-rpath,' + str(library.parent), '-o', str(binary)],
+    subprocess.run(['clang++', *compiled, *extra, *sdl['--libs'], *frameworks, str(library), '-Wl,-rpath,' + str(library.parent), '-o', str(binary)],
                    cwd=ROOT, env=env, check=True)
     return binary
 

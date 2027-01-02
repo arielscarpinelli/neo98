@@ -4,7 +4,9 @@
 // (DrvGetDirectDrawInfo, DrvEnableDirectDraw) and what they name are here.
 // Video memory is one block of the host: the screen starts at its first byte,
 // DXG.SYS hands out the rest, and a flip moves the place the screen starts at.
+#include "nt_direct3d.h"
 #include "nt_kernel.h"
+#include "../gpu_backend.h"
 #include <cstring>
 namespace Nt
 {
@@ -69,7 +71,7 @@ unsigned Kernel::XDrvEnableDriver(Thread &thread, const unsigned *a)
     });
     return 0;
 }
-unsigned Kernel::XDrvGetDirectDrawInfo(Thread &, const unsigned *a)
+unsigned Kernel::XDrvGetDirectDrawInfo(Thread &thread, const unsigned *a)
 {
     // (device, DD_HALINFO, heaps, VIDEOMEMORY list, codes, list of codes):
     // asked twice, the second time with room for the lists
@@ -87,19 +89,38 @@ unsigned Kernel::XDrvGetDirectDrawInfo(Thread &, const unsigned *a)
     hal.caps[0x84 / 4] = Flips | Plain | Primary | InVideo | Visible | LocalVideo;
     hal.get_information = display_calls[0];
     hal.flags = 4;    // DDHALINFO_GETDRIVERINFOSET
+    unsigned codes[5], count = 0;
+    if (auto *driver = Graphics(thread))
+    {
+        driver->Describe(hal.caps, hal.flags);
+        hal.d3d_data = direct3d->global;
+        hal.d3d_callbacks = direct3d->d3d_callbacks;
+        count = driver->FourCCs(codes);
+        hal.caps[0x4c / 4] = count;
+    }
     system->Put(a[1], hal);
     system->Put(a[2], 1u);
-    system->Put(a[4], 0u);
+    system->Put(a[4], count);
     if (a[3])
         system->Put(a[3], Heap());
+    for (unsigned i = 0; a[5] && i < count; ++i)
+        system->Put(a[5] + i * 4, codes[i]);
     return 1;
 }
 unsigned Kernel::XDrvEnableDirectDraw(Thread &, const unsigned *a)
 {
     // (device, DD_CALLBACKS, DD_SURFACECALLBACKS, DD_PALETTECALLBACKS)
-    const unsigned driver[11] = {sizeof driver, 0x80000000u | 0x10 | 0x20, 0, 0, 0, 0, display_calls[1], display_calls[2], 0, 0, display_calls[3]};
-    const unsigned surface[16] = {sizeof surface, 0x2 | 0x8 | 0x200, 0, display_calls[4], 0, display_calls[5], 0, 0, 0, 0, 0, display_calls[6]};
+    unsigned driver[11] = {sizeof driver, 0x80000000u | 0x10 | 0x20, 0, 0, 0, 0, display_calls[1], display_calls[2], 0, 0, display_calls[3]};
+    unsigned surface[16] = {sizeof surface, 0x2 | 0x8 | 0x200, 0, display_calls[4], 0, display_calls[5], 0, 0, 0, 0, 0, display_calls[6]};
     const unsigned palette[4] = {sizeof palette};
+    if (direct3d)
+    {
+        const auto *gates = direct3d->gates;
+        driver[1] |= 2, driver[3] = gates[Direct3DDriver::CreateSurface], driver[7] = gates[Direct3DDriver::CanCreateSurface];
+        surface[1] |= 1 | 0x10 | 0x20 | 0x100;
+        surface[2] = gates[Direct3DDriver::DestroySurface], surface[5] = gates[Direct3DDriver::Lock], surface[6] = gates[Direct3DDriver::Unlock];
+        surface[7] = gates[Direct3DDriver::Blt], surface[10] = gates[Direct3DDriver::GetBltStatus];
+    }
     system->Put(a[1], driver);
     system->Put(a[2], surface);
     system->Put(a[3], palette);
@@ -107,9 +128,51 @@ unsigned Kernel::XDrvEnableDirectDraw(Thread &, const unsigned *a)
 }
 unsigned Kernel::XDrvDisableDirectDraw(Thread &, const unsigned *)
 {
+    if (Direct3DDriver::gpu_backend)
+        Direct3DDriver::gpu_backend->Release(screen.memory->bytes, VideoBytes);
     const std::lock_guard guard(screen_lock);
     screen.start = 0;
     return 0;
+}
+// What the program of this thread does with Direct3D; nothing without a GPU.
+Direct3DDriver *Kernel::Graphics(Thread &thread)
+{
+    if (!Direct3DDriver::gpu_backend || !thread.process->memory)
+        return nullptr;
+    if (!direct3d)
+    {
+        direct3d = std::make_shared<Direct3DDriver::Shared>();
+        MakeDirect3DCalls(std::make_integer_sequence<unsigned, Direct3DDriver::Calls>());
+        direct3d->screen = screen.base;
+        direct3d->video_bytes = VideoBytes;
+        direct3d->mode = [this](int &width, int &height, int &depth) { width = int(screen.width), height = int(screen.height), depth = int(screen.bits); };
+        direct3d->shown = [this] { return screen.memory->bytes + screen.start; };
+        direct3d->log = [this](const std::string &text) { Log(text); };
+        direct3d->trace = options.trace || getenv("NEOXP_TRACE_D3D");
+    }
+    auto &driver = graphics[thread.process->id];
+    if (!driver)
+        driver = std::make_shared<Direct3DDriver>(*direct3d, *system, *thread.process->memory, thread.process->id);
+    return driver.get();
+}
+template <unsigned Call> unsigned Kernel::XDdDirect3D(Thread &thread, const unsigned *a)
+{
+    // A surface can go after its program, in another one.
+    if constexpr (Call == Direct3DDriver::DestroySurface)
+        for (const auto &[id, driver] : graphics)
+            if (driver->Knows(system->Get<unsigned>(a[0] + 4)))
+                return driver->Answer(Direct3DDriver::DestroySurface, a[0]);
+    auto *driver = Graphics(thread);
+    return driver ? driver->Answer(Direct3DDriver::Entry(Call), a[0]) : unsigned(NotHandled);
+}
+template <unsigned... Call> void Kernel::MakeDirect3DCalls(std::integer_sequence<unsigned, Call...>)
+{
+    static const char *const names[] = {"DdGetDriverInfo", "DdCanCreateSurface", "DdCreateSurface", "DdDestroySurface", "DdLock", "DdUnlock", "DdBlt",
+                                        "DdGetBltStatus", "DdCreateSurfaceEx", "DdGetDriverState", "DdDestroyDDLocal", "D3dContextCreate",
+                                        "D3dContextDestroy", "D3dContextDestroyAll", "D3dSceneCapture", "D3dTextureCreate", "D3dTextureDestroy",
+                                        "D3dClear2", "D3dValidateTextureStageState", "D3dDrawPrimitives2"};
+    static_assert(std::size(names) == sizeof...(Call));
+    ((direct3d->gates[Call] = Stub({names[Call], &Kernel::XDdDirect3D<Call>, 1})), ...);
 }
 void Kernel::MakeDisplayCalls()
 {
@@ -119,11 +182,13 @@ void Kernel::MakeDisplayCalls()
     for (const auto &call : calls)
         display_calls.push_back(Stub(call));
 }
-unsigned Kernel::XDdGetDriverInfo(Thread &, const unsigned *a)
+unsigned Kernel::XDdGetDriverInfo(Thread &thread, const unsigned *a)
 {
     // (device, size, flags, GUID, bytes expected, where to; bytes, result)
     if (options.trace)
         Log(Format("DirectDraw asks for %08x", system->Get<unsigned>(a[0] + 12)));
+    if (auto *driver = Graphics(thread))
+        return driver->Answer(Direct3DDriver::GetDriverInfo, a[0]);
     system->Put(a[0] + 0x28, unsigned(Unsupported));
     return Handled;
 }
@@ -183,6 +248,8 @@ unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
     const unsigned place = system->Get<unsigned>(target + 8);
     if (place >= VideoBytes)
         return system->Put(a[0] + 16, unsigned(WrongMemory)), Handled;
+    if (auto *driver = Graphics(thread))
+        driver->Show(screen.memory->bytes + place);
     {
         const std::lock_guard guard(screen_lock);
         screen.start = place;

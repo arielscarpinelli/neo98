@@ -4,6 +4,7 @@
 // The kernel runs in a thread of its own; the window stays in the first one,
 // where macOS wants it. --events is for the tests: it reads lines of input
 // (see Player), and can save what the window shows.
+#include "host_gpu.h"
 #include "../src/nt/nt_kernel.h"
 #include "host_net.h"
 #include "../src/usb_keys.h"
@@ -32,6 +33,7 @@ struct Machine
 void *RunMachine(void *context)
 {
     Machine &machine = *static_cast<Machine *>(context);
+    Nt::Direct3DDriver::gpu_backend = HostGpu::Install();
     machine.kernel = std::make_unique<Nt::Kernel>(machine.options);
     machine.ready = true;
     machine.good = machine.kernel->Run();
