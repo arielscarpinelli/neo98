@@ -200,7 +200,9 @@ namespace
 enum StateKey : unsigned
 {
     KeyRender = 0, KeyStage = 256, KeyTransform = 512, KeyLight = 526, KeyLightEnable = 558,
-    KeyMaterial = 590, KeyClip = 591, KeyViewport = 597, KeyZRange = 598, KeyWInfo = 599, StateKeys = 600
+    KeyMaterial = 590, KeyClip = 591, KeyViewport = 597, KeyZRange = 598, KeyWInfo = 599,
+    KeySampler = 600,   // the states of the samplers after the texture stages
+    StateKeys = KeySampler + (Gpu::State::Samplers - Gpu::State::Stages) * Gpu::State::StageStates
 };
 } // namespace
 
@@ -369,7 +371,7 @@ struct Application::DirectDrawHal
         bool alpha = false;     // DDRAWIPAL_ALPHA: the top byte is the alpha of the entry
     };
     // The faces of the cube maps bound this batch, one set per stage.
-    Gpu::Surface cube_faces[Gpu::State::Stages][6];
+    Gpu::Surface cube_faces[Gpu::State::Samplers][6];
     Palette *palettes = nullptr;
     Palette *PaletteOf(unsigned handle, bool create = false)
     {
@@ -3343,7 +3345,7 @@ void Application::HalCubeFaces(unsigned lcl, unsigned stage, Gpu::Surface &view)
         const unsigned more = Read32(surface + H::SurfaceLocal::More);
         return more && virtual_memory.Access(more + H::SurfaceMore::CapsEx, 4, false) ? Read32(more + H::SurfaceMore::CapsEx) : 0u;
     };
-    if (!(caps2(lcl) & H::DDSCAPS2_CUBEMAP) || stage >= Gpu::State::Stages) return;
+    if (!(caps2(lcl) & H::DDSCAPS2_CUBEMAP) || stage >= Gpu::State::Samplers) return;
     auto *faces = ddhal->cube_faces[stage];
     unsigned found = 0, generation = 0;
     for (unsigned f = 0; f < 6; ++f)
@@ -3386,10 +3388,10 @@ bool Application::HalBindTextures(HalContext &c)
     // D3DTOP_DISABLE; the textures behind it are not sampled, so they are
     // not looked up either.
     bool ended = false;
-    for (unsigned stage = 0; stage < Gpu::State::Stages; ++stage)
+    for (unsigned stage = 0; stage < Gpu::State::Samplers; ++stage)
     {
         // A pixel shader samples any stage, whatever its colour operation.
-        ended = ended || (!c.state.pixel_shader.tokens && c.state.stage[stage][H::TSS::ColorOp] == 1);
+        ended = ended || (!c.state.pixel_shader.tokens && stage >= Gpu::State::Stages) || (!c.state.pixel_shader.tokens && c.state.stage[stage][H::TSS::ColorOp] == 1);
         const unsigned handle = ended ? 0 : c.state.stage[stage][H::TSS::TextureMap];
         Gpu::Surface view;
         auto *record = HalSurfaceByHandle(handle);
@@ -3447,6 +3449,11 @@ static bool GrowIndices(unsigned short *&buffer, unsigned &capacity, unsigned co
 static void CopyStateKey(Gpu::State &to, const Gpu::State &from, unsigned key)
 {
     if (key < KeyStage) to.render[key] = from.render[key];
+    else if (key >= KeySampler)
+    {
+        const unsigned k = key - KeySampler;
+        to.stage[Gpu::State::Stages + k / 32][k % 32] = from.stage[Gpu::State::Stages + k / 32][k % 32];
+    }
     else if (key < KeyTransform)
     {
         const unsigned k = key - KeyStage;
@@ -3561,7 +3568,7 @@ void Application::HalSetRenderState(HalContext &c, unsigned state, unsigned valu
 }
 void Application::HalSetStageState(HalContext &c, unsigned stage, unsigned state, unsigned value)
 {
-    if (stage >= Gpu::State::Stages || state >= Gpu::State::StageStates) return;
+    if (stage >= Gpu::State::Samplers || state >= Gpu::State::StageStates) return;
     // The backend uses the D3D7 enums. D3D8/9 pass D3DTEXTUREFILTERTYPE
     // through DP2: mip NONE/POINT/LINEAR are 0/1/2, mag ANISOTROPIC is 3.
     if (c.runtime8 || ddhal->dx_version >= 0x800)
@@ -3570,7 +3577,7 @@ void Application::HalSetStageState(HalContext &c, unsigned stage, unsigned state
         if (state == H::TSS::MagFilter && value == 3) value = 5;
     }
     c.state.stage[stage][state] = value;
-    HalRecord(c, KeyStage + stage * 32 + state);
+    HalRecord(c, stage < Gpu::State::Stages ? KeyStage + stage * 32 + state : KeySampler + (stage - Gpu::State::Stages) * 32 + state);
     // D3DTSS_ADDRESS is both directions at once; D3DIM700 hands it through
     // as it is (a clamped texture wrapped at its edges).
     if (state == H::TSS::Address)
@@ -3716,7 +3723,7 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
     // The textures of the draw before, while no command between them could
     // have changed what a texture holds.
     bool textures_kept = false;
-    unsigned kept[Gpu::State::Stages] = {};
+    unsigned kept[Gpu::State::Samplers] = {};
     auto begin = [&]() {
         if (begun) return true;
         textures_kept = false;
@@ -3724,10 +3731,10 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
         return begun;
     };
     auto bind_textures = [&]() {
-        unsigned wanted[Gpu::State::Stages] = {};
-        for (unsigned stage = 0; stage < Gpu::State::Stages; ++stage)
+        unsigned wanted[Gpu::State::Samplers] = {};
+        for (unsigned stage = 0; stage < Gpu::State::Samplers; ++stage)
         {
-            if (!c.state.pixel_shader.tokens && c.state.stage[stage][H::TSS::ColorOp] == 1) break;
+            if (!c.state.pixel_shader.tokens && (stage >= Gpu::State::Stages || c.state.stage[stage][H::TSS::ColorOp] == 1)) break;
             wanted[stage] = c.state.stage[stage][H::TSS::TextureMap];
         }
         if (textures_kept && !memcmp(wanted, kept, sizeof kept)) return;

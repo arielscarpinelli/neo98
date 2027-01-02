@@ -12,7 +12,7 @@ layout(location = 11) in float eye_w;
 layout(binding=0) uniform sampler2DArray images[8];
 layout(binding=4) uniform sampler3D volumes[8];
 layout(std140,binding=1) uniform Uniforms {
-    uvec4 stages[8]; // color op, alpha op, texture kind and key flag, projection count
+    uvec4 stages[16]; // color op, alpha op, texture kind and key flag, projection count; from 8 on only the kind
     uvec4 args[8]; // color args 1/2, alpha args 1/2
     vec4 bumps[8];
     vec4 luminance[8];
