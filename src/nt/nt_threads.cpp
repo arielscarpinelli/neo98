@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// A thread of the host for each thread of Windows. The host shares out its
-// processors; code of user mode runs at the same time on as many as there are.
+// A thread of the host for each process of Windows. The host shares out its
+// processors; programs run at the same time on as many as there are. The
+// threads of one process take turns on its host thread, as on a machine with
+// one processor, which is what Windows sees. So they need no more than that
+// from the memory: an x86 shows the stores of a thread to others in their
+// order, an ARM host does it only with slower instructions, which cost
+// Quake III a fifth of its pictures.
 // The kernel, WIN32K.SYS included, has one lock: a thread holds it from the
 // trap that brings it here until it goes back to user mode, and gives it away
 // while it waits. Everything else in src/nt is written for the holder alone,
@@ -20,10 +25,6 @@ using X86::Reg;
 thread_local Thread *Kernel::own = nullptr;
 thread_local bool Kernel::holding = false;
 
-unsigned Kernel::Processors() const
-{
-    return options.threads ? std::clamp(std::thread::hardware_concurrency(), 1u, 32u) : 1;
-}
 void Kernel::Claim()
 {
     big.lock();
@@ -79,8 +80,18 @@ bool Kernel::Runnable(const Thread &thread) const
 }
 void Kernel::Rouse(Thread &thread)
 {
-    if (thread.asleep && Runnable(thread))
-        thread.awake.notify_one();
+    if (thread.process->asleep && Runnable(thread))
+        thread.process->awake.notify_one();
+}
+// Somebody outside of the process ended a wait of the thread: it goes before
+// the one whose turn it is, as Windows lifts a thread that waited.
+void Kernel::Hurry(Thread &thread)
+{
+    if (!hosting || (own && own->process == thread.process))
+        return;
+    thread.process->urgent = &thread;
+    if (const auto *standing = thread.process->standing; standing && standing->in_user)
+        standing->view->RequestStop();
 }
 // Until the target is no longer in code of user mode.
 void Kernel::StandStill(Thread &thread, Thread &target)
@@ -116,178 +127,191 @@ void Kernel::OnPause(bool waiting, void *context)
 }
 void Kernel::Host(const std::shared_ptr<Thread> &thread)
 {
-    if (!hosting || thread->hosted)
+    if (!hosting)
         return;
-    // A descriptor table no other thread of the process has. Those of the
-    // system never show a block in FS and share the first.
-    while (thread->teb && (!thread->slot || std::any_of(threads.begin(), threads.end(), [&](const auto &other) {
-               return other != thread && other->process == thread->process && other->slot == thread->slot && (other->hosted || other->state != Thread::State::Ended);
-           })))
-        if (++thread->slot == 1024)
-            return Fail("A process has too many threads");
-    struct Start { Kernel *kernel; std::shared_ptr<Thread> thread; };
-    auto *start = new Start{this, thread};
+    // The first descriptor table of a process is for threads of others that
+    // work in its memory, and for those of the kernel, which show no block in FS.
+    thread->slot = thread->teb ? 1 : 0;
+    Process &process = *thread->process;
+    if (process.hosted)
+        return Rouse(*thread);
+    struct Start { Kernel *kernel; Process *process; };
+    auto *start = new Start{this, &process};
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
     pthread_attr_setstacksize(&attributes, 4 << 20);    // FEXCore compiles on it
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
     pthread_t made;
-    thread->hosted = true;
+    process.hosted = true;
     ++hosts;
     const int error = pthread_create(&made, &attributes, [](void *given) -> void * {
         const std::unique_ptr<Start> start(static_cast<Start *>(given));
-        start->kernel->Live(*start->thread);
+        start->kernel->Live(*start->process);
         return nullptr;
     }, start);
     pthread_attr_destroy(&attributes);
     if (!error)
         return;
     delete start;
-    thread->hosted = false;
+    process.hosted = false;
     --hosts;
     Fail("The host gives no more threads");
 }
-// On one processor a thread that makes another goes on until its turn is over
-// or it waits. Programs of the time rely on it without knowing: FMOD starts a
-// thread first and makes the critical section for it afterwards. Here the new
-// thread would run at once, while the other still has code to translate. Work
-// on a disk ends the head start: LSASS saves its keys after it made a thread,
-// and then counts on what the thread did in the meantime.
-void Kernel::HeadStart(Thread &thread)
+// Whose turn it is in the process: who hurries, or the next one behind the
+// last. Null when all of them wait; over when none is left.
+Thread *Kernel::NextOf(Process &process, bool &over)
 {
-    const auto maker = std::exchange(thread.maker, nullptr);
-    thread.fresh = false;
-    if (!maker)
-        return;
-    const auto turn = InterruptTime() + 100000;    // 10 ms
-    const unsigned yields = maker->yields;
-    while (!ended && thread.state == Thread::State::Ready && !thread.suspended && maker->hosted && !maker->suspended &&
-           maker->state == Thread::State::Ready && maker->yields == yields && !thread.eager && InterruptTime() < turn)
+    over = true;
+    Thread *behind = nullptr, *before = nullptr;
+    Thread *const urgent = std::exchange(process.urgent, nullptr);
+    bool passed = false;
+    for (const auto &thread : threads)
     {
-        Release();
-        usleep(100);
-        Claim();
+        if (thread->process != &process || thread->state == Thread::State::Ended)
+            continue;
+        over = false;
+        if (Runnable(*thread))
+        {
+            if (thread.get() == urgent)
+                return urgent;
+            auto *&found = passed ? behind : before;
+            if (!found && thread->id != process.last)
+                found = thread.get();
+        }
+        passed = passed || thread->id == process.last;
     }
+    if (behind || before)
+        return behind ? behind : before;
+    return process.standing && process.standing->state != Thread::State::Ended && Runnable(*process.standing) ? process.standing : nullptr;
 }
-// A new thread that gets a higher priority runs at once on one processor, and
-// whoever gave it goes on when it waits for the first time.
-void Kernel::GiveWay(Thread &thread, Thread &target)
+// The registers of a thread go into the processor of the process, and those of
+// the one before out of it.
+void Kernel::Stand(Process &process, Thread *thread)
 {
-    if (!hosting || target.slept || target.suspended || &target == &thread || target.process != thread.process)
+    Thread *const before = process.standing;
+    if (before == thread)
         return;
-    target.eager = true;
-    const bool result = no_result, inherit = inherit_handle;
-    const auto turn = InterruptTime() + 300000;    // 30 ms
-    while (!ended && !target.slept && target.state != Thread::State::Ended && thread.state != Thread::State::Ended && InterruptTime() < turn)
+    if (before)
     {
-        Release();
-        usleep(50);
-        Claim();
-        SwitchTo(thread);
-        memory->kernel = thread.in_kernel;
+        if (current == before)
+            Vacate();
+        before->view = nullptr;
+        // Attached to another process it has them in the processor there.
+        if (before->state != Thread::State::Ended && before->Space() == &process)
+            process.view->Save(before->registers);
     }
-    no_result = result;
-    inherit_handle = inherit;
+    process.standing = own = thread;
+    if (!thread)
+        return;
+    process.last = thread->id;
+    thread->view = process.view;
+    if (thread->Space() == &process)
+        process.view->Restore(thread->registers);
+    PointTable(*thread);
 }
-void Kernel::Live(Thread &thread)
+void Kernel::Live(Process &process)
 {
-    own = &thread;
     Claim();
-    X86::Cpu *view = nullptr;
-    if (!ended && thread.state != Thread::State::Ended)
+    if (!ended && process.cpu->NewThread(process.view))
+        Fail("No processor for a process");
+    bool next = true, over = false;
+    unsigned long long turn_ends = 0;
+    while (!ended)
     {
-        if (thread.process->cpu->NewThread(view))
-            Fail("No processor for a thread");
-        else
+        // What came from outside while a thread was in user mode.
+        for (auto &arrival : std::exchange(process.arrivals, {}))
+            arrival();
+        Thread *thread = process.standing;
+        if (next || process.urgent || !thread || thread->state == Thread::State::Ended || !Runnable(*thread) ||
+            (!thread->in_kernel && InterruptTime() >= turn_ends))
         {
-            view->Restore(thread.registers);
-            thread.view = view;
-            PointTable(thread);
-        }
-    }
-    while (!ended && thread.state != Thread::State::Ended)
-    {
-        if (!Runnable(thread))
-        {
-            thread.asleep = true;
-            thread.slept |= thread.state == Thread::State::Waiting;    // not while it is made
-            holding = false;
-            std::unique_lock guard(big, std::adopt_lock);
-            if (thread.state == Thread::State::Waiting && thread.deadline && !thread.suspended)
+            next = false;
+            thread = NextOf(process, over);
+            if (over)
+                break;
+            if (!thread)
             {
-                const auto time = InterruptTime();
-                const auto left = std::min<unsigned long long>(thread.deadline > time ? thread.deadline - time : 0, 36000000000);    // an hour
-                thread.awake.wait_for(guard, std::chrono::nanoseconds(left * 100));
+                Sleep(process);
+                continue;
             }
-            else
-                thread.awake.wait(guard);
-            guard.release();
-            holding = true;
-            thread.asleep = false;
-            if (thread.state == Thread::State::Waiting && thread.deadline && thread.deadline <= InterruptTime())
-                Wake();
-            if (deep && Runnable(thread))
-                Kick();    // it may do something that has to be looked after
-            continue;
+            Stand(process, thread);
+            turn_ends = InterruptTime() + 150000;    // 15 ms
         }
-        if (thread.fresh)
-        {
-            HeadStart(thread);
-            continue;
-        }
-        SwitchTo(thread);
-        if (thread.state == Thread::State::Waiting)
+        SwitchTo(*thread);
+        if (thread->state == Thread::State::Waiting)
         {
             memory->kernel = true;
-            RunKernelApc(thread);
+            RunKernelApc(*thread);
             continue;
         }
-        Prepare(thread);
-        if (thread.state == Thread::State::Ended)
-            break;
-        if (!Runnable(thread) || ended)    // the rest of a service waits again
+        Prepare(*thread);
+        if (ended || thread->state == Thread::State::Ended || !Runnable(*thread))    // the rest of a service waits again
             continue;
         const unsigned at = Get(Reg::Eip);
         unsigned error;
-        if (thread.in_kernel)
-        {
+        if (thread->in_kernel)
             error = cpu->Run(at, 0);
-        }
         else
         {
-            thread.in_user = true;
+            thread->in_user = true;
             Release();
-            error = view->Run(at, 0);
+            error = process.view->Run(at, 0);
             Claim();
-            thread.in_user = false;
-            SwitchTo(thread);
+            thread->in_user = false;
+            SwitchTo(*thread);
         }
         if (ended)
             break;
-        if (Finish(thread, error))
+        if (Finish(*thread, error))
         {
             // Kernel code that computes for long, or somebody who yields.
+            next = true;
             Release();
             sched_yield();
             Claim();
         }
     }
-    if (current == &thread)
-        Vacate();
-    thread.view = nullptr;
-    delete view;
-    thread.hosted = false;
+    Stand(process, nullptr);
+    process.urgent = nullptr;
+    delete std::exchange(process.view, nullptr);
+    process.hosted = false;
     --hosts;
     Release();
     Kick();
-    own = nullptr;
+}
+// Until one of its threads has something to do.
+void Kernel::Sleep(Process &process)
+{
+    unsigned long long until = ~0ull;
+    for (const auto &thread : threads)
+        if (thread->process == &process && thread->state == Thread::State::Waiting && thread->deadline && !thread->suspended)
+            until = std::min(until, thread->deadline);
+    process.asleep = true;
+    holding = false;
+    std::unique_lock guard(big, std::adopt_lock);
+    if (until != ~0ull)
+    {
+        const auto time = InterruptTime();
+        const auto left = std::min<unsigned long long>(until > time ? until - time : 0, 36000000000);    // an hour
+        process.awake.wait_for(guard, std::chrono::nanoseconds(left * 100));
+    }
+    else
+        process.awake.wait(guard);
+    guard.release();
+    holding = true;
+    process.asleep = false;
+    if (until <= InterruptTime())
+        Wake();
+    if (deep)
+        Kick();    // it may do something that has to be looked after
 }
 void Kernel::Supervise()
 {
     Claim();
     hosting = true;
     for (size_t i = 0; i < threads.size(); ++i)
-        Host(threads[i]);
+        if (threads[i]->state != Thread::State::Ended)
+            Host(threads[i]);
     bool hasty = false;
     while (!ended)
     {
@@ -313,9 +337,9 @@ void Kernel::Supervise()
         bool busy = false;
         for (const auto &thread : threads)
         {
-            if (!thread->hosted)
+            if (thread->state == Thread::State::Ended)
                 continue;
-            if (thread->state == Thread::State::Ended || Runnable(*thread))
+            if (Runnable(*thread))
             {
                 busy = true;
                 Rouse(*thread);
@@ -362,11 +386,11 @@ void Kernel::Supervise()
     }
     while (hosts)
     {
-        for (const auto &thread : threads)
+        for (const auto &process : processes)
         {
-            if (thread->view)
-                thread->view->RequestStop();
-            thread->awake.notify_one();
+            if (process->view)
+                process->view->RequestStop();
+            process->awake.notify_one();
         }
         Release();
         usleep(1000);

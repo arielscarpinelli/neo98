@@ -73,9 +73,8 @@ void Kernel::Reap()
     std::erase_if(spent, [this](const std::shared_ptr<Process> &process) {
         if (process.get() == now || process == first)
             return false;
-        for (const auto &thread : threads)
-            if (thread->process == process.get() && thread->hosted)
-                return false;
+        if (process->hosted)
+            return false;
         for (const auto &thread : threads)
             if (std::find(thread->attached.begin(), thread->attached.end(), process.get()) != thread->attached.end())
                 return false;
@@ -192,7 +191,8 @@ bool Kernel::LoadSystem()
         entry.name = name;
         entry.body = Body(name);
         entry.words = code[12] == 0xc2 ? (code[13] | code[14] << 8) / 4 : 0;
-        entry.disk = entry.name.find("File") != std::string::npos || entry.name.find("Key") != std::string::npos;
+        // Not what a program asks a driver: each picture in OpenGL is such calls.
+        entry.disk = (entry.name.find("File") != std::string::npos || entry.name.find("Key") != std::string::npos) && entry.name.find("Control") == std::string::npos;
         services[code[1] | code[2] << 8 | code[3] << 16] = entry;
     }
     memcpy(shared_data->bytes + 0x304, &fast_return, 4);
@@ -258,7 +258,7 @@ unsigned Kernel::NewPeb(const Image &image)
         peb.Put(offset, at);
         offset += 4;
     }
-    peb.Put(0x64, Processors());              // NumberOfProcessors
+    peb.Put(0x64, 1u);                        // NumberOfProcessors
     const long long critical = -2592000ll * 10000000;    // 30 days
     memcpy(peb.bytes.data() + 0x70, &critical, 8);
     peb.Put(0x78, 0x100000);                  // heap: segment reserve and commit, decommit thresholds
@@ -371,8 +371,8 @@ std::shared_ptr<Process> Kernel::NewProcess()
     };
     const unsigned long long table[] = {0, segment(0, 0x9a), segment(0, 0x92), segment(0, 0xfa), segment(0, 0xf2), 0,
                                         segment(Kpcr, 0x92), segment(0, 0xf2)};
-    // One for each thread that runs beside others: they differ in the block
-    // that FS shows. The first one serves all that take turns.
+    // They differ in the block that FS shows: the second one is for the host
+    // thread of a process, the first one for who comes from outside.
     static_assert(sizeof table == TableBytes);
     for (unsigned at = 0; at < (options.threads ? GdtBytes : TableBytes); at += TableBytes)
         made.Write(Gdt + at, table, sizeof table);
@@ -888,7 +888,6 @@ void Kernel::Call(Thread &thread)
         return;
     }
     const Entry &entry = found->second;
-    thread.yields += entry.disk;
     unsigned a[20] = {};
     if (!memory->Read(arguments, a, std::min(entry.words, 20u) * 4))
     {
@@ -898,7 +897,13 @@ void Kernel::Call(Thread &thread)
     no_result = inherit_handle = false;
     unsigned status = NotImplemented;
     if (entry.body)
+    {
         status = (this->*entry.body)(thread, a);
+        // While a thread waits for a real disk the others of its process run.
+        // LSASS makes a thread, saves its keys, and counts on what the thread
+        // did in the meantime.
+        turn_over = turn_over || (hosting && entry.disk);
+    }
     else if (!missing[entry.name]++)
         Log("not there yet: " + entry.name);
     if (options.trace && entry.name != "NtYieldExecution")    // some programs call nothing else for minutes
@@ -1066,7 +1071,7 @@ bool Kernel::Run()
 {
     // Before the first processor is made.
     options.threads = options.threads && !getenv("NEOXP_ONE_THREAD") && !options.blocks && X86::ProcessCpuBackend() == X86::CpuBackend::Fex;
-    X86::HostThreads(options.threads);
+    X86::HostThreads(options.threads, false);    // the threads of a process take turns
     if (!Start())
         return false;
     if (options.threads)

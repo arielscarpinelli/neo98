@@ -56,6 +56,15 @@ void Kernel::FinishRequest(PipeEnd &end, PipeRequest &request, unsigned status, 
 void Kernel::CompleteRequest(PipeRequest &request, unsigned status, const std::vector<unsigned char> &bytes, unsigned count,
                              const std::shared_ptr<Completion> &completion, unsigned key)
 {
+    // Its program may look at the status block all the time and read the data
+    // as soon as that changes. What another host thread writes meanwhile it may
+    // see in another order, so its own does it.
+    if (const auto *standing = request.process->standing; standing && standing->in_user)
+        if (const auto kept = request.weak_from_this().lock())
+        {
+            request.process->arrivals.push_back([=, this] { CompleteRequest(*kept, status, bytes, count, completion, key); });
+            return standing->view->RequestStop();
+        }
     request.done = true;
     request.status = status;
     if (request.process->done)

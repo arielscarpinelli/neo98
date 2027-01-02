@@ -675,7 +675,6 @@ unsigned Kernel::Wait(Thread &thread, std::vector<ObjectRef> objects, bool all, 
             const bool delay = thread.wait.empty();
             thread.wait.clear();
             turn_over = true;
-            thread.yields += delay;    // a look at an object gives nothing away
             return delay ? Success : Timeout;
         }
         // The longest wait a caller writes is the whole range.
@@ -719,6 +718,7 @@ void Kernel::Wake()
         thread.has_result = true;
         thread.state = Thread::State::Ready;
         Rouse(thread);
+        Hurry(thread);
     }
 }
 unsigned Kernel::NtWaitForSingleObject(Thread &thread, const unsigned *a)
@@ -761,7 +761,6 @@ unsigned Kernel::NtDelayExecution(Thread &thread, const unsigned *a) { return Wa
 unsigned Kernel::NtYieldExecution(Thread &thread, const unsigned *)
 {
     turn_over = true;
-    ++thread.yields;
     for (const auto &other : threads)
         if (other.get() != &thread && other->state == Thread::State::Ready && !other->suspended)
             return Success;
@@ -828,8 +827,6 @@ unsigned Kernel::NtResumeThread(Thread &thread, const unsigned *a)
     if (a[1] && !memory->Put(a[1], target.suspended))
         return AccessViolation;
     target.suspended -= target.suspended ? 1 : 0;
-    if (hosting && target.fresh && !target.suspended && target.process == thread.process)
-        target.maker = std::static_pointer_cast<Thread>(Referenced(thread, CurrentThread));
     Rouse(target);
     return Success;
 }
@@ -1082,11 +1079,7 @@ unsigned Kernel::NtSetInformationThread(Thread &thread, const unsigned *a)
             }
         return Success;
     }
-    // Priorities, the affinity and the start address: the host shares out its
-    // processors, only the first turn of a thread goes by its priority.
-    if (unsigned above = 0; a[1] == 3 && memory->Get(a[2], above) && int(above) > 0)    // ThreadBasePriority
-        if (const auto object = Referenced(thread, a[0]); object && object->kind == Kind::Thread)
-            GiveWay(thread, static_cast<Thread &>(*object));
+    // Priorities, the affinity and the start address change nothing.
     return a[1] >= 2 && a[1] <= 4 ? Success : a[1] == 9 || a[1] == 13 || a[1] == 14 || a[1] == 17 ? Success : InvalidInfoClass;
 }
 // SystemProcessInformation: a record of 184 bytes for each process, with 64
@@ -1180,7 +1173,7 @@ unsigned Kernel::NtQuerySystemInformation(Thread &, const unsigned *a)
     case 44: bytes = 172; break;    // SystemCurrentTimeZoneInformation: none, the clock runs in UTC
     case 0:    // SystemBasicInformation
         out[1] = 156250, out[2] = 4096, out[3] = 0x1ff7c, out[4] = 1, out[5] = 0x1ffef, out[6] = 0x10000;
-        out[7] = AddressSpace::Lowest, out[8] = AddressSpace::Highest, out[9] = unsigned((1ull << Processors()) - 1), out[10] = Processors();
+        out[7] = AddressSpace::Lowest, out[8] = AddressSpace::Highest, out[9] = 1, out[10] = 1;
         bytes = 44;
         break;
     case 1:    // SystemProcessorInformation: a Pentium III

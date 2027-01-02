@@ -353,11 +353,14 @@ unsigned CreateCpu(CpuBackend, Cpu *&cpu, const char *purpose = nullptr);
 // for one that no provider registered.
 using CpuFactory = unsigned (*)(Cpu *&cpu);
 void RegisterCpuBackend(CpuBackend, CpuFactory);
-// Processors made from now on may have threads (Cpu::NewThread), and order
-// their accesses to memory as an x86 does. Before the first one is made. Only
-// with FEXCore (tools/host_fex_cpu.cpp).
-void HostThreads(bool on);
+// Processors made from now on may have threads (Cpu::NewThread). With ordered
+// these see each other's accesses to memory in the order of an x86, which
+// makes all code slower; without it only one of them may run at a time, or
+// they share no more than what a lock of the host guards. Before the first
+// processor is made. Only with FEXCore (tools/host_fex_cpu.cpp).
+void HostThreads(bool on, bool ordered = true);
 bool HostThreads();
+bool HostThreadsOrdered();
 // The engine of a new 32-bit Win32 process: FEXCore wherever a provider for it
 // is linked (the macOS host), Unicorn otherwise. NEO98_CPU=unicorn chooses
 // Unicorn anyway, NEO98_CPU=fex insists on FEXCore. Win16 always uses

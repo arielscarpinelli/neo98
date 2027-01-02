@@ -349,27 +349,31 @@ Internet Explorer 6 shows http://example.com. All of it on macOS only.
 
 Threads:
 
-- Each thread of Windows is a thread of the host (`src/nt/nt_threads.cpp`), and
-  the host shares out its processors. Windows sees as many as there are, up to
-  32. Code of user mode runs side by side; the kernel, WIN32K.SYS included, has
-  one lock.
-- A new thread lets its maker go on first, for 10 ms at most, until the maker
-  waits or works with files or the registry. One that gets a higher priority
-  runs at once, and the maker goes on when it first waits. One processor did
-  the same, and programs rely on it: FMOD makes a lock after the thread that
-  takes it, and 3DMark03 hung or crashed at every second start.
-- FEX keeps the memory order of x86 in this mode, which costs about 3 %.
+- Each process of Windows is a thread of the host (`src/nt/nt_threads.cpp`), and
+  the host shares out its processors: programs run side by side. The threads of
+  one process take turns on its host thread, 15 ms at most, as on a machine
+  with one processor, which is what Windows sees. A thread whose wait ends from
+  outside of the process goes first. The kernel, WIN32K.SYS included, has one
+  lock.
+- Work on files and the registry gives the turn away, as a thread does that
+  waits for a real disk. LSASS relies on it: it makes a thread, saves its keys,
+  and counts on what the thread did in the meantime. Without that the system
+  shut down at two of nine starts.
+- It used to be a host thread for each thread of Windows. Then FEX has to keep
+  the order in which an x86 shows the stores of a thread to others, which took a
+  fifth of the pictures of Quake III, and programs written for one processor met
+  races: 3DMark03 hung or crashed at every second start. A program that computes
+  on several threads gains nothing from more processors now.
+- Memory that processes share is not kept in that order. Programs guard it with
+  objects of the kernel as a rule.
 - The x87 computes with doubles until a program asks for 64 bits of precision,
   which takes many times as long. It goes back when no thread of the process
   needs them any more (`X87ReturnAllToDoubles`, `tools/host_fex_cpu.cpp`).
 - `--one-thread` lets all threads take turns on one host thread, and Windows
   sees one processor. Unicorn always runs that way. It is there for old games
   and to compare.
-- On an M2 Pro, work that four threads share takes 203 ms instead of 703 ms.
-  Handing things from thread to thread takes longer: 5000 round trips between
-  two events take 93 ms instead of 15 ms. The desktop is there after 9.5 s
-  instead of 12.5 s, and a quiet desktop takes as much of the host as before. The
-  desktop with 3D Pinball takes 2.2 GB of memory instead of 1.6 GB.
+- On an M2 Pro, `timedemo` of the Quake III demo gives 429 to 455 pictures a
+  second instead of 324 to 341, as many as on Windows 98 with Neo98.
 - While programs wait for the network the host tells when a socket is ready.
   With `--one-thread` the kernel looks every 5 ms.
 - `tools/test_cpu_threads.py` checks the engine, and the cases `parallel` and

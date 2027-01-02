@@ -19,6 +19,7 @@ if __name__ == '__main__':
         _sys.exit(77)
 import array
 import concurrent.futures
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,12 +61,18 @@ def tones(path):
 
 # The name, the program, the script (a picture is {1} or {2}), and the checks:
 # functions of the log, the pictures and the folder for files.
+def milliseconds(log, what):
+    found = re.search(rf'milliseconds of {what}: (\d+)', log)
+    return int(found[1]) if found else 1 << 30
+
+
 CASES = {
     'window': ('C:\\WINDOW.EXE', [], {
         'the program draws its window and ends': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log,
     }),
     'parallel': ('C:\\PARALLEL.EXE', [], {
-        'threads work beside each other': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log,
+        'threads take turns': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log and '  processors: 1\n' in log,
+        'four programs compute beside each other': lambda log, one, two, out: milliseconds(log, 'four programs') < milliseconds(log, 'one program') * 5 / 2,
     }),
     'one-thread': ('C:\\PARALLEL.EXE', [], {
         'threads take turns': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log and '  processors: 1\n' in log,

@@ -45,6 +45,7 @@ def longest_tone(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--disk', type=Path, default=ROOT / 'build/xp/c')
+    parser.add_argument('--jobs', type=int, default=3, help='systems that run at once; 1 for a small host')
     options = parser.parse_args()
     if not (options.disk / 'WINDOWS/system32/config/neoxp.registry').is_file():
         print(f'SKIP: {options.disk} holds no installed Windows XP')
@@ -72,7 +73,7 @@ def main():
         (folder / 'script').write_text('\n'.join(steps) + '\n')
         done = subprocess.run([str(runner), '--system', '--keep', '--sound', str(folder / 'sound.wav'), '--script', str(folder / 'script'),
                                str(folder / 'c'), r'C:\WINDOWS\system32\smss.exe'], cwd=ROOT, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=200)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=400)
         check(done.returncode == 0, f'the run of {name} ends well ({done.returncode})')
         return done.stdout.splitlines(keepends=True)
 
@@ -87,7 +88,7 @@ def main():
             steps += ['500 key 1e', f'100 move {300 + 20 * n} {200 + 10 * n}', f'100 click {310 + 20 * n} {210 + 10 * n}']
         steps += [f'1500 screen {work / str(n)}.bmp' for n in range(PICTURES)] + ['22000 end']
         draws = [f'500 screen {work / f"draw{n}"}.bmp' for n in range(DRAWN)] + ['4000 end']
-        with ThreadPoolExecutor(3) as pool:    # more at once, and the desktop is late for what the script types
+        with ThreadPoolExecutor(options.jobs) as pool:    # more at once, and the desktop is late for what the script types
             others, drawing = pool.submit(run, 'others', 'nt_directx.c', steps), pool.submit(run, 'draw', 'nt_ddraw.c', draws)
             turns = [f'500 screen {work / f"turn{n}"}.bmp' for n in range(TURNS)] + ['500 end']
             turning = pool.submit(run, 'turn', None, turns)

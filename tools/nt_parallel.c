@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Threads of one program that compute, lock, wait, and get stopped at the same
-// time (tools/test_nt_gui.py, in both modes of the kernel).
+// Threads of one program that compute, lock, wait, and get stopped in the
+// middle, and programs that compute beside each other (tools/test_nt_gui.py, in
+// both modes of the kernel).
 #include "nt_gui.h"
 enum { Threads = 8 };
 static unsigned section[6], guarded, loose, results[Threads];
@@ -85,8 +86,36 @@ static void Number(const WCHAR *text, unsigned value)
     Say(text);
     Say(digits + at);
 }
+// The same work in so many programs, each with WORK behind its name.
+static unsigned Programs(unsigned count)
+{
+    HANDLE made[4];
+    const unsigned start = GetTickCount();
+    for (unsigned i = 0; i < count; ++i)
+    {
+        WCHAR line[] = L"C:\\PARALLEL.EXE WORK";
+        STARTUPINFOW startup = {sizeof startup};
+        PROCESS_INFORMATION process;
+        Check(CreateProcessW(0, line, 0, 0, 0, 0, 0, 0, &startup, &process), L"a program starts");
+        CloseHandle(process.thread);
+        made[i] = process.process;
+    }
+    WaitForMultipleObjects(count, made, 1, 60000);
+    for (unsigned i = 0; i < count; ++i)
+        CloseHandle(made[i]);
+    return GetTickCount() - start;
+}
 void Main(void)
 {
+    const WCHAR *end = GetCommandLineW();
+    while (*end)
+        ++end;
+    if (end[-1] == 'K')
+    {
+        Work(0);
+        Work(0);
+        ExitProcess(0);
+    }
     unsigned system[9], code = 0;
     GetSystemInfo(system);
     const unsigned processors = system[5];
@@ -101,7 +130,9 @@ void Main(void)
     const unsigned once = Together(Work, 1), four = Together(Work, 4);
     Number(L"  milliseconds of one thread: ", once);
     Number(L"  milliseconds of four beside each other: ", four);
-    Check(processors == 1 || four < once * 5 / 2, L"threads compute beside each other");
+    const unsigned program = Programs(1), programs = Programs(4);
+    Number(L"  milliseconds of one program: ", program);
+    Number(L"  milliseconds of four programs: ", programs);
     Check(results[1] != results[2] && results[3], L"each has its own result");
     // Stopped in the middle of computing.
     HANDLE thread = CreateThread(0, 0, Count, 0, 0, 0);

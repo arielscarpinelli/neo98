@@ -152,8 +152,9 @@ void GlobalInit()
         Set(CONFIG_SMCCHECKS, !strcmp(smc, "full") ? "2" : !strcmp(smc, "none") ? "0" : "1");
     // Every guest thread runs as a fiber on one host thread: no memory model
     // to emulate between guest threads.
-    // With host threads (HostThreads) there is one, as FEX itself has it.
-    Set(CONFIG_TSOENABLED, HostThreads() ? "1" : "0");
+    // With host threads (HostThreads) there is one, as FEX itself has it,
+    // unless the caller sees to it that they take turns.
+    Set(CONFIG_TSOENABLED, HostThreadsOrdered() ? "1" : "0");
     Set(CONFIG_VECTORTSOENABLED, "0");
     Set(CONFIG_MEMCPYSETTSOENABLED, "0");
     // x87 with 64-bit doubles: a Win32 thread starts at 53-bit precision

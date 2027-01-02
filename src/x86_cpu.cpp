@@ -176,9 +176,14 @@ void RegisterCpuBackend(CpuBackend backend, CpuFactory factory)
     if (backend == CpuBackend::Arm64)
         arm64_factory = factory;
 }
-static bool host_threads = false;
-void HostThreads(bool on) { host_threads = on; }
+static bool host_threads = false, host_threads_ordered = false;
+void HostThreads(bool on, bool ordered)
+{
+    host_threads = on;
+    host_threads_ordered = on && ordered;
+}
 bool HostThreads() { return host_threads; }
+bool HostThreadsOrdered() { return host_threads_ordered; }
 CpuBackend ProcessCpuBackend()
 {
     const char *wanted = getenv("NEO98_CPU");

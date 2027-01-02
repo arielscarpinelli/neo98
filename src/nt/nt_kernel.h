@@ -149,7 +149,7 @@ struct UserTimer : Object    // one that user mode made
 // A pipe is a name with instances, each the server's end of a connection.
 class Kernel;
 struct PipeEnd;
-struct PipeRequest : Object    // what an end was asked and has not done yet
+struct PipeRequest : Object, std::enable_shared_from_this<PipeRequest>    // what an end was asked and has not done yet
 {
     PipeRequest() : Object(Kind::Other) {}
     unsigned thread = 0, buffer = 0, bytes = 0, status = Pending;
@@ -215,17 +215,12 @@ struct Thread : Object
     bool has_result = false, has_apc = false;
     unsigned result = 0, success = 0;    // success: what stands for status 0
     Process *process = nullptr;
-    // With host threads: its own processor of the process, whether the host
-    // thread lives, sleeps, or is in code of user mode, where it has no lock.
+    // With host threads: the processor of its process while its registers are
+    // there, and whether it is in code of user mode, where it has no lock.
     X86::Cpu *view = nullptr;
-    bool hosted = false, asleep = false, in_user = false;
+    bool in_user = false;
     bool finish = false;                  // it ends as soon as it is back from user mode
     unsigned slot = 0;                    // of its descriptor table
-    std::shared_ptr<Thread> maker;        // who let it go, until it runs for the first time
-    bool fresh = true;                    // it has not run yet
-    bool eager = false, slept = false;    // more urgent than its maker; it has waited once
-    unsigned yields = 0;                  // how often it gave its turn away, or would have on a real disk
-    std::condition_variable awake;
     std::shared_ptr<Token> token;         // while it acts for somebody else
     std::vector<Process *> attached;    // kernel code of this thread works in their memory
     Process *Space() const { return attached.empty() ? process : attached.back(); }
@@ -316,6 +311,15 @@ struct Process : Object
     unsigned id = 0, parent = 0, program_base = 0, peb = 0, next_handle = 4, execute_flags = 2, cookie = 0, exit_status = Pending;
     bool counted = false, done = false, ending = false;
     unsigned long long created = 0;
+    // With host threads: the processor of its own host thread (cpu serves the
+    // threads of others that work in its memory), the thread whose registers
+    // are in it, one that goes first, and the last one that had a turn.
+    X86::Cpu *view = nullptr;
+    Thread *standing = nullptr, *urgent = nullptr;
+    unsigned last = 0;
+    bool hosted = false, asleep = false;
+    std::condition_variable awake;
+    std::vector<std::function<void()>> arrivals;    // what its host thread writes into its memory for others
     bool Signaled(const Thread &) const override { return done; }
 };
 struct Record    // EXCEPTION_RECORD
@@ -336,8 +340,8 @@ class Kernel
         std::string userinit;                // what the registry names as the first program of a user
         std::string setup;                   // WINLOGON runs this in the place of Setup, as at the first start
         bool window = false;                 // somebody sits in front of it: with nothing to do it waits for them
-        // One thread of the host for each of Windows, and as many processors as
-        // the host has; otherwise one for all of them, which take turns. Only
+        // One thread of the host for each process, which its threads share;
+        // otherwise one for all of them, which take turns. Only
         // an engine that can do it does (X86::Cpu::NewThread).
         bool threads = true;
         bool keep = false;                   // write the registry back at the end
@@ -407,13 +411,14 @@ class Kernel
     void Schedule();
     void Prepare(Thread &thread);               // for its next stretch of code
     bool Finish(Thread &thread, unsigned error);    // what ended the stretch; true: its turn is over
-    unsigned Processors() const;
     // Host threads (nt_threads.cpp)
     void Supervise();
     void Host(const std::shared_ptr<Thread> &thread);
-    void HeadStart(Thread &thread);
-    void GiveWay(Thread &thread, Thread &target);
-    void Live(Thread &thread);
+    void Live(Process &process);
+    void Sleep(Process &process);
+    Thread *NextOf(Process &process, bool &over);
+    void Stand(Process &process, Thread *thread);
+    void Hurry(Thread &thread);
     void Claim();
     void Release();
     void Vacate();
