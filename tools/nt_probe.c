@@ -16,6 +16,11 @@ typedef struct { u32 before[39], edi, esi, ebx, edx, ecx, eax, ebp, eip, cs, fla
 typedef struct { u32 words[6]; } CriticalSection;
 
 IMPORT u32 STD NtDisplayString(Name *);
+IMPORT u32 STD NtOpenProcessToken(ptr, u32, ptr *);
+IMPORT u32 STD NtDuplicateToken(ptr, u32, Attributes *, u32, u32, ptr *);
+IMPORT u32 STD NtQueryInformationToken(ptr, u32, ptr, u32, u32 *);
+IMPORT u32 STD NtAccessCheckByType(ptr, ptr, ptr, u32, ptr, u32, u32 *, ptr, u32 *, u32 *, u32 *);
+IMPORT u32 STD NtQueryInformationProcess(ptr, u32, ptr, u32, u32 *);
 IMPORT u32 STD NtTerminateProcess(ptr, u32);
 IMPORT u32 STD NtAllocateVirtualMemory(ptr, ptr *, u32, u32 *, u32, u32);
 IMPORT u32 STD NtFreeVirtualMemory(ptr, ptr *, u32 *, u32);
@@ -366,6 +371,26 @@ static void Registry(void)
     Check(!RtlQueryRegistryValues(0, software, table, 0, 0) && table_calls == 1, TEXT("RtlQueryRegistryValues reads it"));
     Check(!NtDeleteKey(key) && NtOpenKey(&again, 0x20019, &attributes) == 0xc0000034, TEXT("and it is gone"));
 }
+static void Access(void)
+{
+    // One entry: SELF (S-1-5-10) may do 1. The owner is nobody here (S-1-5-7).
+    static u32 nobody[] = {0x101, 0x05000000, 7}, list[] = {28 << 16 | 2, 1, 20 << 16, 1, 0x101, 0x05000000, 10};
+    u32 user[32], privileges[16], size = sizeof privileges, granted = 0, verdict = 0, got, map[4] = {1, 2, 4, 7}, quota[8] = {0};
+    u32 quality[3] = {12, 2, 0};    // to impersonate
+    struct { u32 head; ptr owner, group, audit, list; } security = {0x00040001, nobody, nobody, 0, list};
+    Attributes attributes = {sizeof attributes, 0, 0, 0, 0, quality};
+    ptr token = 0, copy = 0;
+    Check(!NtOpenProcessToken(SELF, 10, &token) && !NtDuplicateToken(token, 12, &attributes, 0, 2, &copy) &&
+          !NtQueryInformationToken(token, 1, user, sizeof user, &got), TEXT("the token of this program, and a copy"));
+    Check(!NtAccessCheckByType(&security, (ptr)user[0], copy, 1, 0, 0, map, privileges, &size, &granted, &verdict) && !verdict && granted == 1,
+          TEXT("an entry for SELF lets in whom the caller names"));
+    Check(!NtAccessCheckByType(&security, nobody, copy, 1, 0, 0, map, privileges, &size, &granted, &verdict) && verdict == 0xc0000022,
+          TEXT("and nobody else"));
+    Check(!NtAccessCheckByType(&security, 0, copy, 1, 0, 0, map, privileges, &size, &granted, &verdict) && verdict == 0xc0000022,
+          TEXT("nor anybody when nobody is named"));
+    // GlobalMemoryStatus says that no memory is left when this is 0.
+    Check(!NtQueryInformationProcess(SELF, 1, quota, sizeof quota, &got) && quota[4] == 0xffffffff, TEXT("the page file has no limit for a process"));
+}
 void STD Main(ptr peb)
 {
     Name name, upper;
@@ -388,6 +413,7 @@ void STD Main(ptr peb)
     Threads();
     Files();
     Registry();
+    Access();
     _snwprintf(line, 99, TEXT("%u checks failed\n"), failures);
     Say(line);
     NtTerminateProcess(SELF, failures);

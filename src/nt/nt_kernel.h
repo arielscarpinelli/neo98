@@ -606,7 +606,7 @@ class Kernel
     unsigned SetThreadToken(Thread &thread, const unsigned *arguments);
     unsigned SetProcessToken(Thread &thread, const unsigned *arguments);
     void Impersonate(Thread &thread, const std::shared_ptr<Token> &token, unsigned level);
-    unsigned Granted(unsigned descriptor, const Token &token, unsigned access, unsigned map, unsigned &granted, unsigned &verdict);
+    unsigned Granted(unsigned descriptor, const Token &token, unsigned access, unsigned map, unsigned &granted, unsigned &verdict, unsigned self = 0);
     unsigned long long NewLuid();
     unsigned SecurityControl(unsigned code, unsigned in, unsigned in_size, unsigned out, unsigned out_size, unsigned &returned);
     void Prepare(PipeRequest &request, Thread &thread, const unsigned *arguments, unsigned buffer, unsigned bytes);

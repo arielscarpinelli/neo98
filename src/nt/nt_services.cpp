@@ -994,7 +994,10 @@ unsigned Kernel::NtQueryInformationProcess(Thread &thread, const unsigned *a)
         out[0] = process.exit_status, out[1] = process.peb, out[2] = 1, out[3] = 8, out[4] = process.id, out[5] = process.parent;
         bytes = 24;
         break;
-    case 1: bytes = 32; break;              // ProcessQuotaLimits
+    case 1:    // ProcessQuotaLimits: none, but the usual 200 KB to 1380 KB in memory. GlobalMemoryStatus takes these in account
+        out[0] = out[1] = out[4] = out[6] = 0xffffffff, out[7] = 0x7fffffff, out[2] = 0x32000, out[3] = 0x159000;
+        bytes = 32;
+        break;
     case 2: bytes = 48; break;              // ProcessIoCounters
     case 3: bytes = 44; break;              // ProcessVmCounters
     case 4: memcpy(out, &process.created, 8), bytes = 32; break;    // ProcessTimes

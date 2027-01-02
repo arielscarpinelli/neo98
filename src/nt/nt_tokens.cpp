@@ -564,7 +564,7 @@ unsigned Kernel::XPsRevertToSelf(Thread &thread, const unsigned *)
 // What the list in a security descriptor lets a token do. Generic rights are
 // the object's own by now. Result: whether all that is asked for is allowed,
 // and for MAXIMUM_ALLOWED everything that is.
-unsigned Kernel::Granted(unsigned descriptor, const Token &token, unsigned access, unsigned map, unsigned &granted, unsigned &verdict)
+unsigned Kernel::Granted(unsigned descriptor, const Token &token, unsigned access, unsigned map, unsigned &granted, unsigned &verdict, unsigned self)
 {
     unsigned mapping[4];
     if (!memory->Get(map, mapping))
@@ -607,7 +607,12 @@ unsigned Kernel::Granted(unsigned descriptor, const Token &token, unsigned acces
                 return true;
         return false;
     };
-    std::vector<unsigned char> sid;
+    // An entry for SELF (S-1-5-10) means whoever the caller names for it. COM
+    // lets a program into its own server that way.
+    static const std::vector<unsigned char> self_sid{1, 1, 0, 0, 0, 0, 0, 5, 10, 0, 0, 0};
+    std::vector<unsigned char> sid, named;
+    if (self && !sid_at(self, named))
+        return AccessViolation;
     if (!head[1])
         return 0xc0000079;    // STATUS_INVALID_SECURITY_DESCR
     if (!sid_at(from + head[1], sid))
@@ -639,6 +644,8 @@ unsigned Kernel::Granted(unsigned descriptor, const Token &token, unsigned acces
             {
                 if (!sid_at(who, sid))
                     return AccessViolation;
+                if (self && sid == self_sid)
+                    sid = named;
                 if (is(sid, deny))
                     (allow ? allowed : denied) |= own(entry.rights) & ~(allow ? denied : allowed);
             }
@@ -685,15 +692,22 @@ unsigned Kernel::NtAccessCheckByTypeAndAuditAlarm(Thread &thread, const unsigned
     if (!thread.token)
         return 0xc000005c;
     unsigned granted, verdict;
-    if (const unsigned status = Granted(a[4], *thread.token, a[6], a[11], granted, verdict))
+    if (const unsigned status = Granted(a[4], *thread.token, a[6], a[11], granted, verdict, a[5]))
         return status;
     return memory->Put(a[13], granted) && memory->Put(a[14], verdict) && memory->Put(a[15], (unsigned char)0) ? Success : AccessViolation;
 }
 unsigned Kernel::NtAccessCheckByType(Thread &thread, const unsigned *a)
 {
     // (descriptor, self, token, access, object types, how many, mapping, privileges, their size, granted, status)
-    const unsigned plain[] = {a[0], a[2], a[3], a[6], a[7], a[8], a[9], a[10]};
-    return NtAccessCheck(thread, plain);
+    const auto token = std::dynamic_pointer_cast<Token>(Referenced(thread, a[2]));
+    if (!token)
+        return InvalidHandle;
+    if (token->primary)
+        return 0xc000005c;    // STATUS_NO_IMPERSONATION_TOKEN
+    unsigned granted, verdict;
+    if (const unsigned status = Granted(a[0], *token, a[3], a[6], granted, verdict, a[1]))
+        return status;
+    return memory->Put(a[9], granted) && memory->Put(a[10], verdict) ? Success : AccessViolation;
 }
 unsigned Kernel::NtCompareTokens(Thread &thread, const unsigned *a)
 {
