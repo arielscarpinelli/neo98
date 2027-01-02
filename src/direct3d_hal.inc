@@ -238,6 +238,7 @@ struct DIRECT3D_HAL::HalContext
     // The DirectX 9 driver model: the declaration (or an FVF code) and the
     // vertex shader function set with SETVERTEXSHADERDECL and...FUNC.
     bool model9 = false;
+    bool runtime8 = false;   // a device of DirectX 8 or 9: HalRuntime8
     unsigned declaration9 = 0, function9 = 0;
     struct Stream
     {
@@ -268,7 +269,8 @@ struct DIRECT3D_HAL::DirectDrawHal
     unsigned far_modes = 0, far_heaps = 0, fourcc_list = 0, far_fourcc = 0, texture_formats = 0;
     unsigned mode_count = 0, objects = 0, driver_info_gate = 0;
     unsigned parse_unknown = 0;
-    // The version of the DirectX 8 or 9 runtime that asked (DD_DXVERSION).
+    // The version of the DirectX 9 runtime that asked (DD_DXVERSION). The one
+    // of DirectX 8 does not tell its own: HalRuntime8.
     unsigned dx_version = 0;
     // Scratch for command and vertex copies out of guest memory.
     unsigned char *commands = nullptr, *vertices = nullptr;
@@ -1503,7 +1505,12 @@ DIRECT3D_HAL::HalSurface *DIRECT3D_HAL::HalShadowByHandle(unsigned handle)
 // and whose video memory moves with each flip.
 bool DIRECT3D_HAL::HalTransientSurface(unsigned lcl)
 {
-    if (!ddhal || !ddhal->dx_version || !lcl) return false;
+    if (!ddhal || !lcl) return false;
+    if (!ddhal->dx_version)
+    {
+        const unsigned more = Read32(lcl + H::SurfaceLocal::More);
+        if (!more || !HalRuntime8(Read32(more + H::SurfaceMore::DirectDraw))) return false;
+    }
     const unsigned caps = Read32(lcl + H::SurfaceLocal::Caps);
     constexpr unsigned chain = H::DDSCAPS_PRIMARYSURFACE | H::DDSCAPS_FLIP | H::DDSCAPS_FRONTBUFFER | H::DDSCAPS_BACKBUFFER;
     return !(caps & chain);
@@ -2495,6 +2502,14 @@ unsigned DIRECT3D_HAL::HalContextCreate(unsigned data)
     c.target = target;
     c.z = surface_local(c.z);
     c.pid = Read32(data + H::Data::ContextPid);
+    c.runtime8 = HalRuntime8(c.local);
+    // Nothing of the device that had this place before.
+    c.vertex_shader = 0;
+    c.model9 = false;
+    c.declaration9 = c.function9 = 0;
+    for (auto &stream : c.streams) stream = {};
+    c.index_handle = 0;
+    c.index_stride = 2;
     c.queries.Clear();
     c.signalled.Clear();
     Direct3DState::Default(c.state);
@@ -2512,6 +2527,7 @@ unsigned DIRECT3D_HAL::HalContextCreate(unsigned data)
                 surface->handle = lcl;
             }
     }
+    HalOfferFormats(Read32(data + H::Data::ContextHandle));
     Write32(data + H::Data::ContextHandle, c.handle);
     Write32(data + H::Data::ContextResult, H::DD_OK);
     DriverTrace("DDHAL ContextCreate", c.handle);
@@ -2764,13 +2780,36 @@ void DIRECT3D_HAL::HalSetRenderState(HalContext &c, unsigned state, unsigned val
         HalSetStageState(c, 0, H::TSS::ColorOp, color);
         HalSetStageState(c, 0, H::TSS::AlphaOp, alpha);
     }
+    // The filters and addresses too, which DirectX 8 no longer has: without
+    // them every program of DirectX 5 drew its textures unfiltered (the
+    // "Bilinear Filter" of Tomb Raider III).
+    if (c.runtime8 || ddhal->dx_version >= 0x800) return;
+    switch (state)
+    {
+    case H::RS::TextureAddress: HalSetStageState(c, 0, H::TSS::Address, value); break;
+    case H::RS::TextureAddressU: HalSetStageState(c, 0, H::TSS::AddressU, value); break;
+    case H::RS::TextureAddressV: HalSetStageState(c, 0, H::TSS::AddressV, value); break;
+    case H::RS::BorderColor: HalSetStageState(c, 0, H::TSS::BorderColor, value); break;
+    case H::RS::MipMapLodBias: HalSetStageState(c, 0, H::TSS::MipMapLodBias, value); break;
+    case H::RS::Anisotropy: HalSetStageState(c, 0, H::TSS::MaxAnisotropy, value); break;
+    case H::RS::TextureMag: HalSetStageState(c, 0, H::TSS::MagFilter, value == 1 ? 1 : 2); break;
+    case H::RS::TextureMin:
+        // D3DFILTER_NEAREST 1, LINEAR 2, MIPNEAREST 3, MIPLINEAR 4,
+        // LINEARMIPNEAREST 5, LINEARMIPLINEAR 6: the word before MIP is the
+        // filter between the levels, the one after it the filter within one.
+        if (value < 1 || value > 6) break;
+        HalSetStageState(c, 0, H::TSS::MinFilter, value & 1 ? 1 : 2);
+        HalSetStageState(c, 0, H::TSS::MipFilter, (value + 1) / 2);
+        break;
+    default: break;
+    }
 }
 void DIRECT3D_HAL::HalSetStageState(HalContext &c, unsigned stage, unsigned state, unsigned value)
 {
     if (stage >= Gpu::State::Stages || state >= Gpu::State::StageStates) return;
     // The backend uses the D3D7 enums. D3D8/9 pass D3DTEXTUREFILTERTYPE
     // through DP2: mip NONE/POINT/LINEAR are 0/1/2, mag ANISOTROPIC is 3.
-    if (ddhal->dx_version >= 0x800)
+    if (c.runtime8 || ddhal->dx_version >= 0x800)
     {
         if (state == H::TSS::MipFilter && value <= 2) ++value;
         if (state == H::TSS::MagFilter && value == 3) value = 5;

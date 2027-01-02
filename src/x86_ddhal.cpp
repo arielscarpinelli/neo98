@@ -47,6 +47,7 @@ void Application::SetGpuBackend(Gpu::Backend *backend)
 {
     gpu_backend = backend;
     Gdi::SetSurfaceAccessSink(backend ? +[](const unsigned char *bits, bool write) {
+        User::ScreenAccessed(bits);
         if (gpu_backend) gpu_backend->CpuAccess(bits, write);
     } : nullptr);
     User::SetHostFullColor(backend ? +[](const unsigned char *bits, int width, int height, int stride,
@@ -59,6 +60,44 @@ bool Application::DirectDrawHalAvailable() { return gpu_backend != nullptr; }
 #define DIRECT3D_HAL Application
 #define DIRECT3D_GREEN_BITS 5    // of a screen of sixteen bits
 #include "direct3d_hal.inc"
+
+// Whether a DirectDraw object belongs to the DirectX 8 or 9 runtime. DirectX 9
+// names its version before anything else; the D3D8.DLL of DirectX 8 asks for
+// the capabilities and the formats and never says who it is. DDRAW marks the
+// object in its record (measured with DirectX 8.1: the flags 0022252Fh for
+// Direct3D 8, 0002152Fh for Direct3D 7), which also keeps the two apart in a
+// program that uses both. Without this the driver took the records of every
+// texture and buffer of DirectX 8 for lasting ones and read freed memory:
+// nothing was drawn, and Max Payne ended.
+bool Application::HalRuntime8(unsigned local)
+{
+    namespace L = H::DirectDrawLocal;
+    if (ddhal && ddhal->dx_version >= 0x800) return true;
+    return local && virtual_memory.Access(local + L::Flags, 4, false) && (Read32(local + L::Flags) & L::Direct3D8);
+}
+
+// The texture formats of the global driver data, which the runtime reads when a
+// program asks a device for its formats. The compressed ones are last in the
+// list. A program with the device of DirectX 5 or older does not know them: it
+// looks for the red mask of every format, and Tomb Raider III never ends the
+// search in a mask of zero. The runtime of DirectX 7 keeps them from such a
+// device; the one of Windows 98 SE does not, so the driver does. The device
+// made last decides, and without a device the list is whole.
+void Application::HalOfferFormats(unsigned interface_version)
+{
+    unsigned count = ddhal->texture_formats;
+    if (interface_version < H::Data::ContextDirectX6)
+        for (count = 0; count < ddhal->texture_formats; ++count)
+            if (Read32(ddhal->texture_list + count * SurfaceDescSize + 0x48 + H::PixelFormat::Flags) & H::PixelFormat::FourCCFlag)
+                break;
+    Write32(ddhal->global + H::GlobalDriverData::NumTextureFormats, count);
+}
+
+void Application::HalContextsEnded()
+{
+    for (const auto &c : ddhal->contexts) if (c.used) return;
+    HalOfferFormats(H::Data::ContextDirectX6);
+}
 
 // ---------------------------------------------------------------------------
 // Guest memory helpers.
@@ -731,6 +770,7 @@ unsigned Application::DisplayDriverApi(ApiName name, const unsigned *a)
         {
             HalReleaseAll();
             for (auto &c : ddhal->contexts) c.used = false;
+            HalContextsEnded();
             for (unsigned i = 0; i < ddhal->surface_count; ++i) gpu_backend->Forget(process_id, ddhal->surfaces[i].handle);
             ddhal->surface_count = 0;
             User::SettleScanout();
@@ -821,18 +861,21 @@ unsigned Application::DisplayDriverApi(ApiName name, const unsigned *a)
             if (ddhal->surfaces[i].local == local) { gpu_backend->Forget(process_id, ddhal->surfaces[i].handle); ddhal->surfaces[i] = ddhal->surfaces[--ddhal->surface_count]; }
             else ++i;
         for (auto &c : ddhal->contexts) if (c.local == local) c.used = false;
+        HalContextsEnded();
         Write32(data + D::DestroyLocalResult, H::DD_OK);
         return H::DriverHandled;
     }
     API_CASE("ContextCreate") return HalContextCreate(data);
     API_CASE("ContextDestroy")
         if (auto *c = HalContextOf(Read32(data + D::DestroyContext))) c->used = false;
+        HalContextsEnded();
         Write32(data + D::DestroyContextResult, H::DD_OK);
         return H::DriverHandled;
     API_CASE("ContextDestroyAll")
     {
         const unsigned pid = Read32(data + D::DestroyContext);
         for (auto &c : ddhal->contexts) if (c.pid == pid) c.used = false;
+        HalContextsEnded();
         Write32(data + D::DestroyContextResult, H::DD_OK);
         return H::DriverHandled;
     }

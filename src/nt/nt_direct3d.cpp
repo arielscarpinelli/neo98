@@ -348,6 +348,11 @@ Direct3DDriver::~Direct3DDriver()
     Free(block);
     delete ddhal;
 }
+// The runtimes of DirectX 8 and 9 that Windows XP takes say who they are.
+bool Direct3DDriver::HalRuntime8(unsigned) { return ddhal->dx_version >= 0x800; }
+// DXG.SYS has read the list long before, for every program; the runtime of
+// DirectX 7 keeps the compressed formats from older devices by itself.
+void Direct3DDriver::HalOfferFormats(unsigned) {}
 void Direct3DDriver::Describe(unsigned *caps, unsigned &flags)
 {
     namespace C = H::Caps;

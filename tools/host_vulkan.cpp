@@ -99,6 +99,7 @@ struct Batch
     VkFence fence = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
     std::unordered_map<std::string, VkDescriptorSet> descriptor_sets;
+    std::string descriptor_key;   // of the last draw; keeps its memory
     // One for each buffer that holds a Transform, and the last one written.
     std::map<VkBuffer, VkDescriptorSet> transform_sets;
     Slice transform_at;
@@ -434,7 +435,22 @@ class Vulkan final : public Gpu::Backend, private Batch
         if (!batch.pending)
             return !failed;
         RenderProfile::Scope profile(RenderProfile::GpuWait);
-        if (!Good(vkWaitForFences(device, 1, &batch.fence, VK_TRUE, UINT64_MAX), "fence wait"))
+        // A GPU that hangs is reset by its driver within about ten seconds,
+        // and the wait then ends with a lost device. Where nobody resets it,
+        // the wait ends after half a minute; one that is only slow, such as a
+        // processor that draws, is waited for.
+        VkResult result = VK_TIMEOUT;
+        for (unsigned seconds = 5; seconds <= 30 && result == VK_TIMEOUT; seconds += 5)
+        {
+            result = vkWaitForFences(device, 1, &batch.fence, VK_TRUE, 5000000000ull);
+            if (result != VK_TIMEOUT)
+                break;
+            fprintf(stderr, "NEO98 Vulkan: the GPU has not finished after %u s, submitted=%llu draws=%llu\n", seconds,
+                    (unsigned long long)submitted, (unsigned long long)draw_count);
+        }
+        if (result == VK_TIMEOUT)
+            result = VK_ERROR_DEVICE_LOST;
+        if (!Good(result, "fence wait"))
             return false;
         batch.pending = false;
         return true;
@@ -1077,13 +1093,16 @@ class Vulkan final : public Gpu::Backend, private Batch
         info.magFilter = key[2] >= 2 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         info.minFilter = key[3] >= 2 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         info.mipmapMode = key[4] == 3 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        info.maxLod = key[4] >= 2 ? 12.0f : 0.0f;
+        // Without mip levels a little above zero, which still is level 0: a
+        // maximum of zero makes every texture a magnified one for Vulkan, and
+        // the filter for smaller ones was never used.
+        info.maxLod = key[4] >= 2 ? 12.0f : 0.25f;
         info.addressModeU = address(key[0]);
         info.addressModeV = address(key[1]);
         info.addressModeW = address(key[6]);
         info.mipLodBias = std::clamp(Fixed::Float(key[7]), -properties.limits.maxSamplerLodBias,
                                      properties.limits.maxSamplerLodBias);
-        info.minLod = std::min(float(key[8]), info.maxLod);
+        info.minLod = key[4] >= 2 ? std::min(float(key[8]), info.maxLod) : 0.0f;
         info.anisotropyEnable = features.samplerAnisotropy && key[5] > 1;
         info.maxAnisotropy = std::clamp(float(key[5]), 1.0f, properties.limits.maxSamplerAnisotropy);
         VkSampler result = VK_NULL_HANDLE;
@@ -1298,7 +1317,8 @@ class Vulkan final : public Gpu::Backend, private Batch
         u.flags[0] = state.render[28];
         u.w_range = {{state.w_near, state.w_far > state.w_near ? state.w_far : state.w_near + 1, 0, 0}};
         const size_t uniform_size = glide ? sizeof *glide : sizeof u;
-        std::string key;
+        auto &key = descriptor_key;
+        key.clear();
         auto append = [&](const void *data, size_t size)
         { key.append(static_cast<const char *>(data), size); };
         const unsigned kind[] = {unsigned(glide != nullptr), unsigned(state.vertex_shader.tokens != nullptr),
@@ -1394,7 +1414,7 @@ class Vulkan final : public Gpu::Backend, private Batch
                 vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
             }
         }
-        descriptor_sets.emplace(std::move(key), set);
+        descriptor_sets.emplace(key, set);
         ++descriptor_count;
         return set;
     }
@@ -2473,17 +2493,24 @@ class Vulkan final : public Gpu::Backend, private Batch
         vkCmdCopyImageToBuffer(command, color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, pixels.buffer, 1, &copy);
         HostReadBarrier();
     }
-    void Submit(bool readback = false)
+    // The picture of the commands being recorded is finished; more commands may
+    // follow before FinishCommand. False: nothing is being recorded.
+    bool CloseBatch()
     {
-        if (!recording)
-            return;
+        if (!recording) return false;
         recording = active = false;
         vkCmdEndRenderPass(command);
         Barrier(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_IMAGE_ASPECT_COLOR_BIT);
-        staging_current = readback;
-        if (readback) CopyColorToHost();
+        staging_current = false;
         MarkRendered();
+        return true;
+    }
+    void Submit(bool readback = false)
+    {
+        if (!CloseBatch()) return;
+        if (readback) CopyColorToHost();
+        staging_current = readback;
         FinishCommand();
     }
     void MarkRendered()
@@ -2603,15 +2630,7 @@ class Vulkan final : public Gpu::Backend, private Batch
     {
         const float gamma = screen_gamma * (bits && bits == stand.screen ? stand.gamma : 1);
         bits = Shown(bits);
-        if (append)
-        {
-            recording = active = false;
-            vkCmdEndRenderPass(command);
-            Barrier(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_IMAGE_ASPECT_COLOR_BIT);
-            staging_current = false;
-            MarkRendered();
-        }
+        if (append) CloseBatch();
         else if (!StartCommand()) return false;
         const bool cached = bits == spare.surface.bits;
         const auto &s = cached ? spare.surface : target;
@@ -2703,6 +2722,45 @@ class Vulkan final : public Gpu::Backend, private Batch
             for (auto &t : textures)
                 if (t->surface.bits == surface.bits)
                     t->current = false;
+    }
+    // The copy becomes the other picture of the pair (SwapColor), as the next
+    // one of a flip chain would.
+    bool CopyColor(const Gpu::Surface &from, const Gpu::Surface &to) override
+    {
+        if (failed || !from.bits || !to.bits || from.bits == to.bits || from.bits != target.bits ||
+            from.owner != target.owner || from.handle != target.handle || color_invalid || !color_initialized ||
+            from.bit_count != 32 || to.bit_count != 32 || to.width != width || to.height != height ||
+            to.r_mask != from.r_mask || to.g_mask != from.g_mask || to.b_mask != from.b_mask || to.a_mask != from.a_mask)
+            return false;
+        if (spare.surface.bits != to.bits || spare.surface.owner != to.owner || spare.surface.handle != to.handle || !spare.image.image)
+        {
+            Submit();
+            if (!Wait()) return false;
+            SwapColor();
+            DownloadColor();
+            SwapColor();
+            DropSpare();
+            SwapColor();
+            const bool made = MakeColor(width, height);
+            SwapColor();
+            if (!made) return false;
+        }
+        if (!CloseBatch() && !StartCommand()) return false;
+        Barrier(spare.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkImageCopy copy = {};
+        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.extent = {unsigned(width), unsigned(height), 1};
+        vkCmdCopyImage(command, color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, spare.image.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        Barrier(spare.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        spare.surface = to;
+        spare.invalid = spare.staging_current = false;
+        spare.initialized = spare.dirty = true;
+        spare.dither = dither;
+        spare.serial = ++serials;
+        for (auto &t : textures)
+            if (t->surface.bits == to.bits) t->current = false;
+        return FinishCommand();
     }
     void CpuAccess(const unsigned char *bits, bool write) override
     {

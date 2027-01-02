@@ -632,6 +632,9 @@ private:
     void InitializeInterruptTable();
     bool ChangedInterruptHandler(unsigned vector);
     bool Ring0Instruction();
+    // What the VMM makes of an instruction a Win32 program may not carry out.
+    enum class SystemInstructionResult { Other, PassedOver, Fault };
+    SystemInstructionResult SystemInstruction();
     // Port input of the guest, src/x86_app.cpp. The refresh rate is the one the
     // display driver of this port reports for its modes.
     PcVga::Device *vga = nullptr;
@@ -1580,6 +1583,7 @@ private:
     };
     MdiClient mdi_clients[MdiClientCapacity] = {};
     MdiClient *MdiRecord(unsigned hwnd, bool create);
+    static unsigned MdiTurn(unsigned child, bool back);
     unsigned MdiChildren(unsigned client, unsigned *out, unsigned capacity);
     void MdiRefreshMenu(MdiClient &);
     void MdiComposeTitle(MdiClient &);
@@ -1839,6 +1843,7 @@ private:
     static void SetGpuBackend(Gpu::Backend *);
     static bool DirectDrawHalAvailable();
     struct DirectDrawHal;
+    struct FileWaiter;
 #include "direct3d_hal_members.inc"
     DirectDrawHal *ddhal = nullptr;
     // src/x86_opengl.cpp: the installable client driver of the display
@@ -1856,6 +1861,8 @@ private:
     unsigned OpenGLApi(unsigned entry, const unsigned *args);
     OpenGL::Context *OpenGLContext(unsigned dhglrc);
     void OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture);
+    void OpenGLReadScreen();
+    void OpenGLSettle();
     void OpenGLRelease();
     void OpenGLStateSync();   // before a saved state: src/x86_opengl.cpp
     void OpenGLStateLoaded(); // and after one was loaded
@@ -1964,6 +1971,7 @@ private:
     bool HalCreateDriverObject();
     bool HalRefreshInfo();
     unsigned HalFlip(unsigned data);
+    void HalContextsEnded();
     void HalReleaseAll();
     void HalSyncAll();   // before a saved state: src/x86_ddhal.cpp
     unsigned HalLock(unsigned data);
@@ -2308,7 +2316,16 @@ private:
                               unsigned &length);
     Win16Module *Win16Place(const char *path, unsigned char *bytes, unsigned length, bool library,
                             unsigned &error);
+    Win16Module *Win16Library(const char *module, unsigned &error);
     bool Win16ModuleDatabase(Win16Module &);
+    // Programs that load themselves; src/win16_self_load.cpp.
+    bool Win16SelfLoadDatabase(Win16Module &);
+    bool Win16SelfLoadPrepare(Win16Module &, unsigned &error);
+    bool Win16SelfLoadTask();
+    bool Win16SelfLoadStart();
+    unsigned Win16SelfLoadEntry(unsigned handle, unsigned ordinal);
+    bool Win16SelfLoadCall(unsigned ordinal, const Win16Frame &, unsigned &result, unsigned &words);
+    void Win16EntryRegisters(const Win16Module &);
     bool Win16LoadSegments(Win16Module &, unsigned &error);
     void Win16PatchEntries(Win16Module &);
     bool Win16Relocate(Win16Module &, unsigned number, unsigned &error);
@@ -2439,6 +2456,9 @@ private:
     unsigned CarriedDdeParameter(unsigned message, unsigned lparam, bool to16);
     bool CarriedDdeHandle(unsigned handle) const;
     bool DdeBlockBytes(unsigned handle, unsigned char *&bytes, unsigned &size);
+    bool DdePictureBytes(unsigned handle, unsigned char *&bytes, unsigned &size);
+    unsigned DdePictureHandle(const unsigned char *bytes, unsigned size, bool to16);
+    void DdePictureFree(unsigned handle);
     void DdeBlockFree(unsigned handle);
     unsigned Win32CarriedDrop(unsigned token);
     bool Win16WindowsEntry(const char *module, unsigned ordinal, const Win16Frame &, unsigned &result,

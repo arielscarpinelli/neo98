@@ -49,6 +49,7 @@
     HalSurface *HalShadowByHandle(unsigned handle);
     void HalEvictHandle(unsigned handle, unsigned keep);
     void HalEvictHandles(const HalKeep *list, unsigned count);
+    bool HalRuntime8(unsigned local);              // each driver has its own
     bool HalTransientSurface(unsigned lcl);
     bool HalSurfaceView(unsigned lcl, Gpu::Surface &view);
     unsigned HalCanCreateSurface(unsigned data);
@@ -62,6 +63,7 @@
     unsigned HalGetDriverInfo(unsigned data);
     unsigned HalDriverInfo2(unsigned out, unsigned expected);
     unsigned HalContextCreate(unsigned data);
+    void HalOfferFormats(unsigned interface_version);   // this one too
     unsigned HalDrawPrimitives2(unsigned data);
     unsigned HalClear2(unsigned data);
     void HalFillTables();
