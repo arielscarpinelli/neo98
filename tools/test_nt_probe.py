@@ -15,6 +15,7 @@ if __name__ == '__main__':
     if _sys.platform != 'darwin' and _platform.machine() != 'aarch64':
         print('SKIP: the Unicorn, FEX and ARM64 engines run on ARM64 hosts only; Linux x64 runs x86 code natively')
         _sys.exit(77)
+import os
 import re
 import shutil
 import subprocess
@@ -51,9 +52,14 @@ def build_runner(env, window=False):
                ROOT / 'src/x86_cpu_unicorn.cpp', *(ROOT / 'src' / f'{part}.cpp' for part in ('sound_mixer', 'sound_synth', 'sound_microphone', 'pc_speaker')), ROOT / 'src/x86_address_space.cpp']
     flags, extra = ['-std=c++20', '-O2', '-g'], []
     frameworks = []
-    if sys.platform == 'darwin':    # the GPU; Vulkan elsewhere is still to come
+    graphics = []    # the GPU: Metal here, Vulkan elsewhere unless NEO98_WITH_VULKAN=0
+    if sys.platform == 'darwin':
         sources += [ROOT / 'tools/host_metal.mm', ROOT / 'src/d3d_shader_msl.cpp']
         frameworks = ['-framework', 'Metal', '-framework', 'Foundation']
+    elif os.environ.get('NEO98_WITH_VULKAN', '1') == '1':
+        graphics = [str(path) for path in native_app.vulkan_objects()]
+        flags += ['-DNEO98_WITH_VULKAN']
+        frameworks = ['-lvulkan', '-ldl']
     sdl = {option: subprocess.check_output(['sdl2-config', option], text=True).split() if window else [] for option in ('--cflags', '--libs')}
     if fex:
         import build_fex_host
@@ -75,7 +81,7 @@ def build_runner(env, window=False):
     with ThreadPoolExecutor(4) as pool:
         compiled = list(pool.map(compile_one, sources))
     binary = objects / ('nt-window' if window else 'nt-run')
-    subprocess.run(['clang++', *compiled, *extra, *sdl['--libs'], *frameworks, str(library), '-Wl,-rpath,' + str(library.parent), '-o', str(binary)],
+    subprocess.run(['clang++', *compiled, *graphics, *extra, *sdl['--libs'], *frameworks, str(library), '-Wl,-rpath,' + str(library.parent), '-o', str(binary)],
                    cwd=ROOT, env=env, check=True)
     return binary
 

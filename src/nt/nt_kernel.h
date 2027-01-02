@@ -220,6 +220,10 @@ struct Thread : Object
     bool hosted = false, asleep = false, in_user = false;
     bool finish = false;                  // it ends as soon as it is back from user mode
     unsigned slot = 0;                    // of its descriptor table
+    std::shared_ptr<Thread> maker;        // who let it go, until it runs for the first time
+    bool fresh = true;                    // it has not run yet
+    bool eager = false, slept = false;    // more urgent than its maker; it has waited once
+    unsigned yields = 0;                  // how often it gave its turn away, or would have on a real disk
     std::condition_variable awake;
     std::shared_ptr<Token> token;         // while it acts for somebody else
     std::vector<Process *> attached;    // kernel code of this thread works in their memory
@@ -371,7 +375,13 @@ class Kernel
     using Service = unsigned (Kernel::*)(Thread &, const unsigned *);
     struct Export { const char *name; Service body; unsigned words; bool fast; };
     static const Export *Exported(const std::string &name);
-    struct Entry { std::string name; Service body = nullptr; unsigned words = 0; };
+    struct Entry
+    {
+        std::string name;
+        Service body = nullptr;
+        unsigned words = 0;
+        bool disk = false;    // files, devices and the registry: a real disk took its time
+    };
     static Service Body(std::string_view name);
 
     bool Start();
@@ -400,6 +410,8 @@ class Kernel
     // Host threads (nt_threads.cpp)
     void Supervise();
     void Host(const std::shared_ptr<Thread> &thread);
+    void HeadStart(Thread &thread);
+    void GiveWay(Thread &thread, Thread &target);
     void Live(Thread &thread);
     void Claim();
     void Release();
@@ -454,6 +466,7 @@ class Kernel
     unsigned Open(unsigned out, unsigned attributes, unsigned access, Kind kind);
     unsigned Inform(const unsigned *a, const std::vector<unsigned char> &out, unsigned least);
     unsigned ReadWhole(const File &file, std::vector<unsigned char> &bytes);
+    bool Runs(const std::string &path) const;
     unsigned OpenFile(unsigned out, unsigned access, unsigned attributes, unsigned block, unsigned disposition,
                       unsigned choices, unsigned wanted = 0);
     unsigned CopyMemory(Thread &thread, const unsigned *arguments, bool write);

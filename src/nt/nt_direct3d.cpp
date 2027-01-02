@@ -11,6 +11,7 @@
 #include "../direct3d_state.h"
 #include "../gpu_backend.h"
 #include "../win98_ddhal.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -113,6 +114,11 @@ void Direct3DDriver::DriverTrace(const char *text, unsigned value)
 }
 
 // ------------------------------------------------------------------ surfaces
+// The bytes of a block of 4 by 4 points, 0 for a surface that is not compressed.
+static unsigned CompressedBlock(const unsigned *global)
+{
+    return global[Global::Format / 4 + 1] & 4 ? Direct3DState::BlockBytes(global[Global::Format / 4 + 2]) : 0;    // DDPF_FOURCC
+}
 void Direct3DDriver::Fill(unsigned surface, unsigned record)
 {
     unsigned local[0x2c / 4] = {}, global[0x44 / 4] = {}, more[0x1c / 4] = {};
@@ -142,7 +148,17 @@ void Direct3DDriver::Fill(unsigned surface, unsigned record)
     Store(record + H::SurfaceLocal::DestColorKey, &local[Local::DestKey / 4], 8);
     Write32(body + H::SurfaceGlobal::VidMem, place);
     Write32(body + H::SurfaceGlobal::Pitch, global[Global::Pitch / 4]);
-    Write32(body + H::SurfaceGlobal::Height, global[Global::Width / 4] << 16 | (global[Global::Height / 4] & 0xffff));
+    unsigned width = global[Global::Width / 4], height = global[Global::Height / 4];
+    // A compressed surface in system memory is as wide as the bytes of a row of
+    // blocks here, and as high as it has such rows. One in video memory counts
+    // its points, as both do in Windows 98.
+    if (const unsigned bytes = caps & H::DDSCAPS_SYSTEMMEMORY ? CompressedBlock(global) : 0)
+        width = width / bytes * 4, height *= 4;
+    Write32(body + H::SurfaceGlobal::Height, width << 16 | (height & 0xffff));
+    // Compressed points have 8 bits in system memory and none in video memory;
+    // with one answer for both the shared code copies between them.
+    if (CompressedBlock(global))
+        global[Global::Format / 4 + 3] = 0;
     Store(body + H::SurfaceGlobal::PixelFormat, &global[Global::Format / 4], H::PixelFormat::Size);
     Write32(extra, H::MoreBytes);
     Write32(extra + H::SurfaceMore::MipMapCount, more[More::MipMaps / 4]);
@@ -164,11 +180,24 @@ unsigned Direct3DDriver::Import(unsigned surface, unsigned depth)
     const unsigned record = known.address;
     Fill(surface, record);
     known.moves = Read32(record + H::SurfaceLocal::Caps) & Chain;
-    unsigned used = 0;
-    for (unsigned node = Read32(surface + Local::AttachList), guard = 0; node && guard < 64 && used < Attachments; ++guard)
+    // The shared code goes down the mip levels by the first attached mip map.
+    // Here the other faces of a cube, which are mip maps too, may come before
+    // the next level.
+    std::vector<unsigned> others;
+    for (unsigned node = Read32(surface + Local::AttachList), guard = 0; node && guard < 64; ++guard)
     {
-        const unsigned attached = Read32(node + 4);
+        others.push_back(Read32(node + 4));
         node = Read32(node);
+    }
+    std::stable_partition(others.begin(), others.end(), [&](unsigned other) {
+        const unsigned more = other ? Read32(other + Local::More) : 0;
+        return more && Read32(more + More::Caps) & 0x10000;    // DDSCAPS2_MIPMAPSUBLEVEL
+    });
+    unsigned used = 0;
+    for (const unsigned attached : others)
+    {
+        if (used == Attachments)
+            break;
         const unsigned child = Import(attached, depth + 1);    // `known` may have moved
         if (!child)
             continue;
@@ -237,7 +266,14 @@ unsigned Direct3DDriver::MakeSurfaces(unsigned data)
         if (Read32(body + H::SurfaceGlobal::VidMem) != H::Data::PleaseAllocBlockSize)
             continue;
         const bool own = Read32(surface + Local::Caps) & H::DDSCAPS_SYSTEMMEMORY;
-        Write32(global + Global::Pitch, Read32(body + H::SurfaceGlobal::Pitch));
+        unsigned words[0x44 / 4] = {};
+        Read(global, words, sizeof words);
+        // The runtime fills compressed textures itself and goes from one row of
+        // blocks to the next by the pitch; Windows 98 has the size of all there.
+        unsigned pitch = Read32(body + H::SurfaceGlobal::Pitch);
+        if (CompressedBlock(words))
+            pitch = own ? words[Global::Width / 4] : Direct3DState::BlockPitch(words[Global::Width / 4], words[Global::Format / 4 + 2]);
+        Write32(global + Global::Pitch, pitch);
         Write32(global + Global::BlockSizeX, Read32(body + H::SurfaceGlobal::BlockSizeX));
         if (!own)
             Write32(global + Global::BlockSizeY, Read32(body + H::SurfaceGlobal::BlockSizeY));

@@ -192,6 +192,7 @@ bool Kernel::LoadSystem()
         entry.name = name;
         entry.body = Body(name);
         entry.words = code[12] == 0xc2 ? (code[13] | code[14] << 8) / 4 : 0;
+        entry.disk = entry.name.find("File") != std::string::npos || entry.name.find("Key") != std::string::npos;
         services[code[1] | code[2] << 8 | code[3] << 16] = entry;
     }
     memcpy(shared_data->bytes + 0x304, &fast_return, 4);
@@ -699,6 +700,8 @@ void Kernel::FinishProcess(Process &process)
     if (process.done)
         return;
     process.done = true;
+    if (process.exit_status)
+        Log(Format("process %u ends with %08x", process.id, process.exit_status));
     for (const auto &one : processes)
         if (one.get() == &process)
             spent.push_back(one);
@@ -884,6 +887,7 @@ void Kernel::Call(Thread &thread)
         return;
     }
     const Entry &entry = found->second;
+    thread.yields += entry.disk;
     unsigned a[20] = {};
     if (!memory->Read(arguments, a, std::min(entry.words, 20u) * 4))
     {

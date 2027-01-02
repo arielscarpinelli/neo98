@@ -147,6 +147,48 @@ void Kernel::Host(const std::shared_ptr<Thread> &thread)
     --hosts;
     Fail("The host gives no more threads");
 }
+// On one processor a thread that makes another goes on until its turn is over
+// or it waits. Programs of the time rely on it without knowing: FMOD starts a
+// thread first and makes the critical section for it afterwards. Here the new
+// thread would run at once, while the other still has code to translate. Work
+// on a disk ends the head start: LSASS saves its keys after it made a thread,
+// and then counts on what the thread did in the meantime.
+void Kernel::HeadStart(Thread &thread)
+{
+    const auto maker = std::exchange(thread.maker, nullptr);
+    thread.fresh = false;
+    if (!maker)
+        return;
+    const auto turn = InterruptTime() + 100000;    // 10 ms
+    const unsigned yields = maker->yields;
+    while (!ended && thread.state == Thread::State::Ready && !thread.suspended && maker->hosted && !maker->suspended &&
+           maker->state == Thread::State::Ready && maker->yields == yields && !thread.eager && InterruptTime() < turn)
+    {
+        Release();
+        usleep(100);
+        Claim();
+    }
+}
+// A new thread that gets a higher priority runs at once on one processor, and
+// whoever gave it goes on when it waits for the first time.
+void Kernel::GiveWay(Thread &thread, Thread &target)
+{
+    if (!hosting || target.slept || target.suspended || &target == &thread || target.process != thread.process)
+        return;
+    target.eager = true;
+    const bool result = no_result, inherit = inherit_handle;
+    const auto turn = InterruptTime() + 300000;    // 30 ms
+    while (!ended && !target.slept && target.state != Thread::State::Ended && thread.state != Thread::State::Ended && InterruptTime() < turn)
+    {
+        Release();
+        usleep(50);
+        Claim();
+        SwitchTo(thread);
+        memory->kernel = thread.in_kernel;
+    }
+    no_result = result;
+    inherit_handle = inherit;
+}
 void Kernel::Live(Thread &thread)
 {
     own = &thread;
@@ -168,6 +210,7 @@ void Kernel::Live(Thread &thread)
         if (!Runnable(thread))
         {
             thread.asleep = true;
+            thread.slept |= thread.state == Thread::State::Waiting;    // not while it is made
             holding = false;
             std::unique_lock guard(big, std::adopt_lock);
             if (thread.state == Thread::State::Waiting && thread.deadline && !thread.suspended)
@@ -185,6 +228,11 @@ void Kernel::Live(Thread &thread)
                 Wake();
             if (deep && Runnable(thread))
                 Kick();    // it may do something that has to be looked after
+            continue;
+        }
+        if (thread.fresh)
+        {
+            HeadStart(thread);
             continue;
         }
         SwitchTo(thread);

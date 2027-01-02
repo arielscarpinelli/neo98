@@ -167,6 +167,17 @@ static bool IsNetwork(std::u16string_view device)
     return device == u"\\DEVICE\\AFD" || device.starts_with(u"\\DEVICE\\AFD\\") || device == u"\\DEVICE\\TCP" || device == u"\\DEVICE\\UDP" || device == u"\\DEVICE\\IP" ||
            device == u"\\DEVICE\\{4E454F58-5000-4E45-5400-000000000001}";    // the card, CardId of nt_net.cpp
 }
+// Whether a process runs a program or a library from this file. It can not be
+// written to or deleted then; the cleaner of InstallShield waits for that.
+bool Kernel::Runs(const std::string &path) const
+{
+    for (const auto &process : processes)
+        if (!process->done && process->memory)
+            for (const auto &[base, region] : process->memory->Regions())
+                if (region.type == Mem::Image && region.file == path)
+                    return true;
+    return false;
+}
 unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, unsigned block, unsigned disposition,
                           unsigned choices, unsigned wanted)
 {
@@ -234,6 +245,10 @@ unsigned Kernel::OpenFile(unsigned out, unsigned access, unsigned attributes, un
     {
         // GENERIC_WRITE, GENERIC_ALL, FILE_WRITE_DATA, FILE_APPEND_DATA
         const bool write = (access & 0x50000006) || replace || !exists;
+        if (exists && write && Runs(path))
+            return 0xc0000043;    // STATUS_SHARING_VIOLATION
+        if (exists && file->remove && Runs(path))
+            return 0xc0000121;    // STATUS_CANNOT_DELETE
         file->descriptor = open(path.c_str(), (write ? O_RDWR : O_RDONLY) | (exists ? 0 : O_CREAT) | O_CLOEXEC, 0666);
         if (file->descriptor < 0)
             return AccessDenied;
@@ -538,7 +553,11 @@ unsigned Kernel::NtSetInformationFile(Thread &thread, const unsigned *a)
     if (!memory->Read(a[2], &value, a[4] == 13 ? 1 : 8))
         return AccessViolation;
     if (a[4] == 13)    // FileDispositionInformation
+    {
+        if ((value & 0xff) && !file->directory && Runs(file->path))
+            return 0xc0000121;    // STATUS_CANNOT_DELETE
         file->remove = value & 0xff;
+    }
     else if (a[4] == 14)
         file->position = value;
     else if (a[4] == 30)    // FileCompletionInformation: port, key

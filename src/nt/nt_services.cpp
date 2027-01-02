@@ -675,6 +675,7 @@ unsigned Kernel::Wait(Thread &thread, std::vector<ObjectRef> objects, bool all, 
             const bool delay = thread.wait.empty();
             thread.wait.clear();
             turn_over = true;
+            thread.yields += delay;    // a look at an object gives nothing away
             return delay ? Success : Timeout;
         }
         // The longest wait a caller writes is the whole range.
@@ -760,6 +761,7 @@ unsigned Kernel::NtDelayExecution(Thread &thread, const unsigned *a) { return Wa
 unsigned Kernel::NtYieldExecution(Thread &thread, const unsigned *)
 {
     turn_over = true;
+    ++thread.yields;
     for (const auto &other : threads)
         if (other.get() != &thread && other->state == Thread::State::Ready && !other->suspended)
             return Success;
@@ -826,6 +828,8 @@ unsigned Kernel::NtResumeThread(Thread &thread, const unsigned *a)
     if (a[1] && !memory->Put(a[1], target.suspended))
         return AccessViolation;
     target.suspended -= target.suspended ? 1 : 0;
+    if (hosting && target.fresh && !target.suspended && target.process == thread.process)
+        target.maker = std::static_pointer_cast<Thread>(Referenced(thread, CurrentThread));
     Rouse(target);
     return Success;
 }
@@ -1078,8 +1082,11 @@ unsigned Kernel::NtSetInformationThread(Thread &thread, const unsigned *a)
             }
         return Success;
     }
-    // Priorities, the affinity and the start address: one processor and
-    // turns of equal length have no use for them yet.
+    // Priorities, the affinity and the start address: the host shares out its
+    // processors, only the first turn of a thread goes by its priority.
+    if (unsigned above = 0; a[1] == 3 && memory->Get(a[2], above) && int(above) > 0)    // ThreadBasePriority
+        if (const auto object = Referenced(thread, a[0]); object && object->kind == Kind::Thread)
+            GiveWay(thread, static_cast<Thread &>(*object));
     return a[1] >= 2 && a[1] <= 4 ? Success : a[1] == 9 || a[1] == 13 || a[1] == 14 || a[1] == 17 ? Success : InvalidInfoClass;
 }
 // SystemProcessInformation: a record of 184 bytes for each process, with 64

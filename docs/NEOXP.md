@@ -353,6 +353,11 @@ Threads:
   the host shares out its processors. Windows sees as many as there are, up to
   32. Code of user mode runs side by side; the kernel, WIN32K.SYS included, has
   one lock.
+- A new thread lets its maker go on first, for 10 ms at most, until the maker
+  waits or works with files or the registry. One that gets a higher priority
+  runs at once, and the maker goes on when it first waits. One processor did
+  the same, and programs rely on it: FMOD makes a lock after the thread that
+  takes it, and 3DMark03 hung or crashed at every second start.
 - FEX keeps the memory order of x86 in this mode, which costs about 3 %.
 - `--one-thread` lets all threads take turns on one host thread, and Windows
   sees one processor. Unicorn always runs that way. It is there for old games
@@ -379,6 +384,9 @@ DirectX:
   form of Windows 98 for each surface of DXG.SYS. The GPU draws (Metal);
   `NEO98_GPU=none` leaves Direct3D out, and `NEOXP_TRACE_D3D=1` logs its calls. With
   Direct3D on, the driver does the blits too.
+- Compressed textures in system memory are described by the bytes of a row of
+  blocks and the number of such rows, those in video memory by their points.
+- 3DMark03 starts, and its first game test looks right.
 - DirectSound, DirectInput and DirectShow are the original ones and need nothing
   of their own. `tools/test_nt_directx.py` plays a tone, reads keys and the
   mouse, plays a WAV, `clock.avi` and a WMA, and flips and blits with
@@ -389,8 +397,8 @@ Left out, and needed later:
 - Recording, the volume control of the tray (there is no mixer device), and the
   instruments of GM.DLS: notes are played by the plain voices of Neo98.
 - DirectSound mixes about 250 ms ahead, as it does over any driver of WINMM.DLL.
-- Overlays and video ports of DirectDraw; shader model 3 of Direct3D. On Linux the
-  GPU backend of Neo98 is not linked into NeoXP yet, so there is no Direct3D there.
+- Overlays and video ports of DirectDraw; shader model 3 of Direct3D. On Linux
+  NeoXP builds with the Vulkan backend of Neo98, but was not run with it yet.
 - Joysticks, and recording through DirectShow.
 - AcceptEx, multicast, raw sockets, IPv6, NetBIOS and shared folders.
   Internet Explorer 6 knows none of today's encryption, so most https pages will
@@ -401,3 +409,6 @@ Left out, and needed later:
 - Only one thread at a time is in the kernel. Drawing and windows do not get
   faster with more processors.
 - Host threads were not tried on Linux.
+- With a host that has far too much to do the start can fail (WINLOGON ends with
+  status 1), and `tools/test_nt_system.py` hung once in more than 800 starts. The
+  reasons are not known.
