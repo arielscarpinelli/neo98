@@ -367,11 +367,20 @@ Threads:
 - `tools/test_cpu_threads.py` checks the engine, and the cases `parallel` and
   `one-thread` of `tools/test_nt_gui.py` the kernel.
 
+DirectX:
+
+- DirectSound, DirectInput and DirectShow are the original ones and need nothing
+  of their own. `tools/test_nt_directx.py` plays a tone, reads keys and the
+  mouse, and plays a WAV, `clock.avi` and a WMA. It needs an installed Windows.
+
 Left out, and needed later:
 
 - Recording, the volume control of the tray (there is no mixer device), and the
   instruments of GM.DLS: notes are played by the plain voices of Neo98.
-- DirectSound was not tried.
+- DirectSound mixes about 250 ms ahead, as it does over any driver of WINMM.DLL.
+- DirectDraw and Direct3D: DXDIAG.EXE finds neither. The display driver is the
+  original one for plain memory.
+- Joysticks, and recording through DirectShow.
 - AcceptEx, multicast, raw sockets, IPv6, NetBIOS and shared folders.
   Internet Explorer 6 knows none of today's encryption, so most https pages will
   not open.

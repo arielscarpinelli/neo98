@@ -21,6 +21,9 @@ typedef struct { unsigned length; HANDLE root; UNICODE_STRING *name; unsigned at
 #define WINMM API
 #define WS2_32 API
 #define SETUPAPI API
+#define DSOUND API
+#define DINPUT8 API
+#define OLE32 API
 #define STD __stdcall
 NTDLL int STD NtCreateEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *, unsigned, int);
 NTDLL int STD NtOpenEvent(HANDLE *, unsigned, OBJECT_ATTRIBUTES *);
@@ -79,6 +82,7 @@ USER32 HANDLE STD CreateWindowExW(unsigned, const WCHAR *, const WCHAR *, unsign
 USER32 int STD ShowWindow(HANDLE, int);
 USER32 int STD UpdateWindow(HANDLE);
 USER32 int STD GetMessageW(MSG *, HANDLE, unsigned, unsigned);
+USER32 int STD PeekMessageW(MSG *, HANDLE, unsigned, unsigned, unsigned);
 USER32 int STD TranslateMessage(const MSG *);
 USER32 int STD DispatchMessageW(const MSG *);
 USER32 int STD DefWindowProcW(HANDLE, unsigned, unsigned, unsigned);
@@ -143,6 +147,10 @@ SETUPAPI unsigned STD CM_Get_Sibling(unsigned *, unsigned, unsigned);
 SETUPAPI unsigned STD CM_Get_Depth(unsigned *, unsigned, unsigned);
 SETUPAPI unsigned STD CM_Get_Device_IDW(unsigned, WCHAR *, unsigned, unsigned);
 SETUPAPI unsigned STD CM_Locate_DevNodeW(unsigned *, const WCHAR *, unsigned);
+DSOUND int STD DirectSoundCreate8(const void *, void **, void *);
+DINPUT8 int STD DirectInput8Create(HANDLE, unsigned, const void *, void **, void *);
+OLE32 int STD CoInitialize(void *);
+OLE32 int STD CoCreateInstance(const void *, void *, unsigned, const void *, void **);
 NETAPI32 unsigned STD NetUserAdd(const WCHAR *, unsigned, const void *, unsigned *);
 NETAPI32 unsigned STD NetLocalGroupAddMembers(const WCHAR *, const WCHAR *, unsigned, const void *, unsigned);
 ADVAPI32 int STD LsaOpenPolicy(UNICODE_STRING *, OBJECT_ATTRIBUTES *, unsigned, HANDLE *);
