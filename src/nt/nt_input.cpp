@@ -217,7 +217,10 @@ unsigned long long Kernel::RunScript()
             PressKey(scan, true, extended);
     }
     else if (step.action == "screen")
+    {
+        SettlePictures();    // the file is made from memory
         SaveScreen(step.rest);
+    }
     else if (step.action == "end")
         ended = true;
     else

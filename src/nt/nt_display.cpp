@@ -148,6 +148,7 @@ Direct3DDriver *Kernel::Graphics(Thread &thread)
         direct3d->mode = [this](int &width, int &height, int &depth) { width = int(screen.width), height = int(screen.height), depth = int(screen.bits); };
         // For the program its last picture is on the screen, seen or not.
         direct3d->shown = [this] { return screen.memory->bytes + newest; };
+        direct3d->changed = [this] { DropPicture(); };
         direct3d->log = [this](const std::string &text) { Log(text); };
         direct3d->trace = options.trace || getenv("NEOXP_TRACE_D3D");
     }
@@ -239,6 +240,37 @@ void Kernel::ShowPicture(unsigned place)
     FetchPicture(place);
     const std::lock_guard guard(screen_lock);
     screen.start = place;
+    shown_picture.clear();
+}
+// The monitor gets a picture of 16 bits as the GPU has it. The way through
+// memory, to 16 bits and back, can wait for somebody who reads it there.
+bool Kernel::ShowFromGpu(unsigned place)
+{
+    if (screen.bits != 16 || !Direct3DDriver::gpu_backend)
+        return false;
+    next_picture.resize(size_t(screen.width) * screen.height);
+    if (!Direct3DDriver::gpu_backend->CopyPicture(screen.memory->bytes + place, int(screen.width), int(screen.height), next_picture.data()))
+        return false;
+    const std::lock_guard guard(screen_lock);
+    screen.start = place;
+    shown_picture.swap(next_picture);
+    return true;
+}
+// Somebody has drawn on the screen: its memory has the picture now.
+void Kernel::DropPicture()
+{
+    const std::lock_guard guard(screen_lock);
+    shown_picture.clear();
+}
+// One that is with the GPU alone; the supervisor looks after the last.
+void Kernel::KeepPicture(unsigned place)
+{
+    const bool first = unseen.empty();
+    std::erase(unseen, place);
+    unseen.push_back(place);
+    unseen_time = InterruptTime();
+    if (first)
+        Kick();
 }
 void Kernel::FetchPicture(unsigned place)
 {
@@ -262,7 +294,8 @@ unsigned long long Kernel::RunPictures()
 {
     if (unseen.empty())
         return ~0ull;
-    const auto due = unseen_time + Frame;
+    // A program that flips at every blank is a little late now and then.
+    const auto due = unseen_time + 3 * Frame;
     if (InterruptTime() < due)
         return due;
     SettlePictures();
@@ -298,17 +331,17 @@ unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
     if (Graphics(thread) && time / Frame == picture_time / Frame)
     {
         Direct3DDriver::gpu_backend->Flush();
-        const bool first = unseen.empty();
-        std::erase(unseen, place);
-        unseen.push_back(place);
-        unseen_time = time;
-        if (first)
-            Kick();    // the supervisor looks after the last one
+        KeepPicture(place);
     }
     else
     {
-        std::erase(unseen, place);
-        ShowPicture(place);
+        if (Graphics(thread) && ShowFromGpu(place))
+            KeepPicture(place);
+        else
+        {
+            std::erase(unseen, place);
+            ShowPicture(place);
+        }
         picture_time = time;
     }
     flip_done = (time / Frame + 1) * Frame;

@@ -218,6 +218,32 @@ int main()
     User::ScreenChanged(); User::SettleScanout();
     frame=reinterpret_cast<const unsigned *>(User::Pixels());
     assert(frame[0]==next[0] && User::ScanoutBits()==User::ScreenBits());
+    // The same at 16 bits, and in a mode of another size than the host's
+    // image: the view is scaled, and the guest's bytes wait for a reader.
+    User::SetHostFrameFollowsMode(false);
+    assert(User::SetScreenMode(640,480,16));
+    std::vector<unsigned char> sixteen(640*480*2,0);
+    User::SetScanout(sixteen.data(),1280);
+    downloads=0;
+    User::SetHostScanoutProvider(&downloads,
+        [](void *p,const unsigned char *bits,bool read) {
+            if (read) { ++*static_cast<unsigned *>(p); memset(const_cast<unsigned char *>(bits),0xff,640*480*2); }
+            return true;
+        }, [](const unsigned char *,int w,int h) {
+            assert(w==640 && h==480);
+            return reinterpret_cast<const unsigned char *>(resident.data());
+        });
+    resident[0]=0xff102030; resident.back()=0xff405060;
+    User::ScreenChanged();
+    int shown_w=0,shown_h=0; User::PixelsSize(shown_w,shown_h);
+    assert(shown_w!=640);
+    frame=reinterpret_cast<const unsigned *>(User::PresentationPixels());
+    assert((frame[0]&0xffffff)==0x102030 && (frame[shown_w*shown_h-1]&0xffffff)==0x405060);
+    assert(downloads==0 && sixteen[0]==0);
+    frame=reinterpret_cast<const unsigned *>(User::Pixels());
+    assert(downloads==1 && (frame[0]&0xffffff)==0xffffff);
+    User::SetHostScanoutProvider(nullptr,nullptr);
+    User::ResetScanout();
     User::SetHostFrameFollowsMode(false);
 #endif
     // GDI supplies the access notification before reading or changing bytes.

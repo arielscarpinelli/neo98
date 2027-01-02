@@ -11,6 +11,11 @@ Gpu::Backend *Install();
 // Borrow completed BGRA rows until the next GPU or guest operation. The
 // caller must fall back to Sync for snapshots, CPU access and mismatches.
 const unsigned char *ScanoutPixels(const unsigned char *bits, int width, int height);
+// The same for a picture that stands for the screen (Gpu::Backend::ShowAs) and
+// is larger than the mode: in goes the size of the mode, out comes its own.
+const unsigned *LargeScanout(const unsigned char *bits, int &width, int &height);
+// Writes the bytes of the screen, from the picture that stands for it if any.
+void ReadScanout(const unsigned char *bits);
 // Number of physical render passes, for batching regressions and diagnostics.
 unsigned long long RenderPasses();
 void LogStatistics(); // NEO98_METAL_STATS; also usable before the host's _exit.

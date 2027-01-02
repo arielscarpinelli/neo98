@@ -195,3 +195,10 @@ its rows one row lower, the first row's left half not at all); the test
 takes the screen's pictures back to the pattern, which DIBENG's own
 drawing into the bitmaps and DIB sections shows unskewed. Windows 95 OSR2's
 DIBENG has the same tables.
+
+A full-screen picture that the GPU has drawn goes to the host's window as the
+GPU has it, and its bytes of 16 bits are written only when somebody reads them
+(`Gpu::Backend::CanScanout` and `ShowAs`). Such a picture of Glide or OpenGL,
+or one of Direct3D with dithering, shows the colours the dither stands for;
+one of Direct3D without it shows the 32 steps of each colour. A visible mouse
+pointer, or a gamma ramp the host cannot apply, needs the bytes.

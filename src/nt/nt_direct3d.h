@@ -29,6 +29,7 @@ class Direct3DDriver
         unsigned callbacks3 = 0, misc2 = 0, d3d_callbacks = 0, global = 0, extended = 0, texture_list = 0, z_list = 0, texture_formats = 0;
         std::function<void(int &, int &, int &)> mode;
         std::function<const unsigned char *()> shown;    // the first byte of the picture
+        std::function<void()> changed;    // the picture on the screen was drawn on
         std::function<void(const std::string &)> log;
         bool trace = false;
     };
@@ -59,7 +60,7 @@ class Direct3DDriver
         static void ScreenMode(int &width, int &height, int &depth);
         static const unsigned char *ScanoutBits();
         static const unsigned *ScreenColors();
-        static void ScreenChanged() {}
+        static void ScreenChanged() { driver->shared.changed(); }
     };
     bool Read(unsigned address, void *to, unsigned bytes);
     bool Store(unsigned address, const void *from, unsigned bytes);

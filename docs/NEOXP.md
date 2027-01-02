@@ -393,6 +393,9 @@ DirectX:
   first one after each blank, and the last one when a program stops. A program
   that does not wait for the blank draws the others for nobody. One that waits
   has each of its pictures copied.
+- On a Mac with Apple Silicon one of 16 bits goes to the window as the GPU has it,
+  and is written to video memory, as 5-6-5, only when somebody locks it or the
+  flips stop for three blanks. What GDI draws on it in that time is lost.
 - DirectX 8 and 9 look for DDCAPS2_FLIPNOVSYNC in the capabilities of Direct3D. A
   program that does not want to wait for the blank need not; `HalFlip` of Windows
   98 always waits.

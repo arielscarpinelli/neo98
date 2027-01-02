@@ -445,6 +445,8 @@ unsigned Direct3DDriver::Answer(Entry entry, unsigned data)
         Gpu::Surface view;
         if (entry == Lock && HalSurfaceView(record, view))
             HalSync(view.bits, !(Read32(data + D::LockFlags) & 0x10));    // DDLOCK_READONLY
+        if (entry == Lock && view.bits && view.bits == User::ScanoutBits())
+            User::ScreenChanged();
         Write32(data + (entry == Lock ? D::LockResult : D::SurfaceResult), H::DD_OK);
         return H::DriverNotHandled;    // DXG.SYS works out the address
     }

@@ -518,6 +518,10 @@ class Kernel
     std::vector<unsigned> unseen;    // places of pictures that are with the GPU alone
     unsigned newest = 0;             // the place of the last one, shown or not
     void ShowPicture(unsigned place);
+    bool ShowFromGpu(unsigned place);
+    void KeepPicture(unsigned place);
+    void DropPicture();
+    std::vector<unsigned> next_picture;
     void FetchPicture(unsigned place);
     void SettlePictures();
     unsigned long long RunPictures();    // when it wants to be asked again
@@ -668,6 +672,7 @@ unsigned ListProcesses(const unsigned *);
         unsigned base = 0, mode = 0, width = 0, height = 0, stride = 0, bits = 0;
         unsigned start = 0;    // where in the memory the picture begins
     } screen;
+    std::vector<unsigned> shown_picture;    // what the monitor shows when it came straight from the GPU
     mutable std::mutex screen_lock;      // for its size and its memory; the points themselves may change while they are read
     std::mutex inbox_lock;
     std::condition_variable inbox_filled;

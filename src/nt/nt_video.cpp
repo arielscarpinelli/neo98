@@ -78,6 +78,7 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
             const std::lock_guard guard(screen_lock);
             screen.mode = mode;
             screen.start = newest = 0;
+            shown_picture.clear();
             screen.width = modes[mode].width;
             screen.height = modes[mode].height;
             screen.bits = modes[mode].bits;
@@ -112,6 +113,12 @@ bool Kernel::CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned
     {
         const std::lock_guard guard(screen_lock);
         now = screen;
+        if (!shown_picture.empty() && shown_picture.size() == size_t(now.width) * now.height)
+        {
+            pixels = shown_picture;
+            width = now.width, height = now.height;
+            return true;
+        }
     }
     if (!now.memory || !now.memory->bytes || !now.width)
         return false;
