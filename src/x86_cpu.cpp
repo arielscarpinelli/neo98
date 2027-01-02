@@ -176,6 +176,9 @@ void RegisterCpuBackend(CpuBackend backend, CpuFactory factory)
     if (backend == CpuBackend::Arm64)
         arm64_factory = factory;
 }
+static bool host_threads = false;
+void HostThreads(bool on) { host_threads = on; }
+bool HostThreads() { return host_threads; }
 CpuBackend ProcessCpuBackend()
 {
     const char *wanted = getenv("NEO98_CPU");

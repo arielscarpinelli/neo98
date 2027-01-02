@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Runs one native Windows program on NeoXP's kernel (src/nt):
-//     nt-run [--sound FILE.WAV] [--trace] [--win32k | --system] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\PROGRAM.EXE [command line]
+//     nt-run [--one-thread] [--sound FILE.WAV] [--trace] [--win32k | --system] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\PROGRAM.EXE [command line]
 // The text of NtDisplayString goes to the standard output, notes and the
 // trace to the standard error. The exit status is the program's, 125 when it
 // did not come to its end.
@@ -30,6 +30,8 @@ int main(int count, char **arguments)
             options.blocks = unsigned(strtoul(arguments[++at], nullptr, 16));
         else if (!strcmp(arguments[at], "--setup") && at + 1 < count)
             options.setup = arguments[++at];
+        else if (!strcmp(arguments[at], "--one-thread"))    // all of Windows takes turns on one of the host
+            options.threads = false;
         else if (!strcmp(arguments[at], "--keep"))
             options.keep = true;
         else if (!strcmp(arguments[at], "--system"))
@@ -40,7 +42,7 @@ int main(int count, char **arguments)
             options.limit = strtoull(arguments[++at], nullptr, 0);
     if (count - at < 2)
     {
-        fprintf(stderr, "nt-run [--userinit PROGRAM] [--setup PROGRAM] [--keep] [--script FILE] [--trace] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
+        fprintf(stderr, "nt-run [--one-thread] [--userinit PROGRAM] [--setup PROGRAM] [--keep] [--script FILE] [--trace] [--limit calls] [--screen FILE.BMP] FOLDER-OF-C C:\\PROGRAM.EXE [command line]\n");
         return 125;
     }
     options.drive_c = arguments[at];

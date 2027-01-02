@@ -32,6 +32,8 @@ IMPORT u32 STD NtWaitForMultipleObjects(u32, ptr *, u32, u32, i64 *);
 IMPORT u32 STD NtDelayExecution(u32, i64 *);
 IMPORT u32 STD NtQuerySystemTime(i64 *);
 IMPORT u32 STD NtQueueApcThread(ptr, ptr, ptr, ptr, ptr);
+IMPORT u32 STD NtAlertThread(ptr);
+IMPORT u32 STD NtTestAlert(void);
 IMPORT u32 STD NtQueryInformationThread(ptr, u32, ptr, u32, u32 *);
 IMPORT u32 STD NtCreateFile(ptr *, u32, Attributes *, Status *, i64 *, u32, u32, u32, u32, ptr, u32);
 IMPORT u32 STD NtReadFile(ptr, ptr, ptr, ptr, Status *, ptr, u32, i64 *, u32 *);
@@ -242,6 +244,15 @@ static u32 STD Spinner(ptr argument)
     RtlExitUserThread(7);
     return 0;
 }
+static volatile u32 slept;
+static u32 STD Sleeper(ptr argument)
+{
+    i64 wait = -300000000;
+    (void)argument;
+    slept = NtDelayExecution(1, &wait);
+    RtlExitUserThread(0);
+    return 0;
+}
 static void STD Apc(ptr first, ptr second, ptr third)
 {
     apcs += (u32)first + (u32)second + (u32)third;
@@ -283,6 +294,18 @@ static void Threads(void)
     Check(!NtWaitForSingleObject(threads[0], 0, 0), TEXT("both got their turns"));
     Check(!NtQueueApcThread(THREAD, Apc, (ptr)1, (ptr)20, (ptr)300) && NtDelayExecution(1, &wait) == 0xc0 && apcs == 321,
           TEXT("an APC ends an alertable wait"));
+    Check(!NtAlertThread(THREAD) && NtTestAlert() == 0x101 && !NtTestAlert(), TEXT("an alert is told once"));
+    Check(!NtAlertThread(THREAD) && !NtDelayExecution(0, &wait) && NtDelayExecution(1, &wait) == 0x101 &&
+              !NtDelayExecution(1, &wait),
+          TEXT("an alert ends an alertable wait, and only that"));
+    // An alert reaches a thread that sleeps already.
+    Check(!RtlCreateUserThread(SELF, 0, 0, 0, 0, 0, Sleeper, 0, &threads[1], 0), TEXT("a thread that sleeps for 30 s"));
+    wait = -1000000;
+    NtDelayExecution(0, &wait);
+    NtQuerySystemTime(&before);
+    Check(!NtAlertThread(threads[1]) && !NtWaitForSingleObject(threads[1], 0, 0) && slept == 0x101, TEXT("an alert wakes it"));
+    NtQuerySystemTime(&after);
+    Check(after - before < 50000000, TEXT("at once"));
 }
 // ------------------------------------------------------------------ files
 static void Files(void)

@@ -13,7 +13,7 @@
 namespace Nt
 {
 using X86::Reg;
-static constexpr unsigned SharedData = 0x7ffe0000, FirstTeb = 0x7ffde000, PebAddress = 0x7ffdf000, Gdt = 0x80038000;
+static constexpr unsigned SharedData = 0x7ffe0000, FirstTeb = 0x7ffde000, PebAddress = 0x7ffdf000, Gdt = 0x80038000, GdtBytes = 0x10000, TableBytes = 64;
 static constexpr unsigned TebSelector = 0x3b, DataSelector = 0x23, CodeSelector = 0x1b;
 static constexpr unsigned SharedAlias = 0xffdf0000, Kpcr = 0xffdff000, KpcrSelector = 0x30;
 static constexpr unsigned ContextBytes = 0x2cc, ContextFull = 0x10007;
@@ -42,6 +42,7 @@ std::string Format(const char *format, ...)
     va_end(list);
     return text;
 }
+thread_local Kernel::Outcome Kernel::outcome;
 Kernel::Kernel(Options given) : options(std::move(given)) {}
 Kernel::~Kernel()
 {
@@ -72,6 +73,9 @@ void Kernel::Reap()
         if (process.get() == now || process == first)
             return false;
         for (const auto &thread : threads)
+            if (thread->process == process.get() && thread->hosted)
+                return false;
+        for (const auto &thread : threads)
             if (std::find(thread->attached.begin(), thread->attached.end(), process.get()) != thread->attached.end())
                 return false;
         for (const auto &thread : threads)
@@ -90,7 +94,7 @@ void Kernel::Reap()
 void Kernel::Enter(Process *process)
 {
     now = process;
-    cpu = process ? process->cpu : nullptr;
+    cpu = !process ? nullptr : current && current->view && current->process == process ? current->view : process->cpu;
     memory = process ? process->memory.get() : nullptr;
 }
 void Kernel::Fail(const std::string &text)
@@ -101,28 +105,39 @@ void Kernel::Fail(const std::string &text)
 }
 void Kernel::OnInterrupt(X86::Cpu &cpu, unsigned number, void *context)
 {
-    static_cast<Kernel *>(context)->interrupt = int(number);
+    (void)context;
+    outcome.interrupt = int(number);
     cpu.Stop();
 }
 bool Kernel::OnFault(X86::Cpu &, unsigned kind, unsigned address, unsigned, void *context)
 {
     auto &kernel = *static_cast<Kernel *>(context);
+    struct Lock    // in user mode a host thread comes here without it
+    {
+        Kernel *kernel;
+        ~Lock() { if (kernel) kernel->Release(); }
+    } lock{own && !holding ? &kernel : nullptr};
+    if (lock.kernel)
+    {
+        kernel.Claim();
+        kernel.SwitchTo(*own);
+    }
     // A stack grows here, in the middle of the instruction, which then goes on.
     // To start it anew afterwards is not the same: at a fault FEX has not
     // always written back what the instructions before it did to a register.
     if (kernel.current && (kernel.memory->Rights(address) & Page::Guard) && kernel.GrowStack(*kernel.current, address))
         return true;
-    kernel.faulted = true;
-    kernel.fault_kind = kind;
-    kernel.fault_address = address;
+    outcome.faulted = true;
+    outcome.fault_kind = kind;
+    outcome.fault_address = address;
     return false;
 }
 void Kernel::OnBudget(X86::Cpu &cpu, unsigned address, void *context)
 {
     auto &kernel = *static_cast<Kernel *>(context);
-    if (!kernel.now->counted)
+    if (!own && !kernel.now->counted)    // host threads need an engine that counts
         return OnBlock(cpu, address, context);
-    kernel.slice_over = true;
+    outcome.slice_over = true;
     cpu.Stop();
 }
 void Kernel::OnBlock(X86::Cpu &cpu, unsigned address, void *context)
@@ -137,9 +152,9 @@ void Kernel::OnBlock(X86::Cpu &cpu, unsigned address, void *context)
         ++kernel.logged_blocks;
         kernel.Log(Format("block %08x eax %08x", address, kernel.Get(Reg::Eax)));
     }
-    if (kernel.blocks-- > 0)
+    if (outcome.blocks-- > 0)
         return;
-    kernel.slice_over = true;
+    outcome.slice_over = true;
     cpu.Stop();
 }
 
@@ -241,7 +256,7 @@ unsigned Kernel::NewPeb(const Image &image)
         peb.Put(offset, at);
         offset += 4;
     }
-    peb.Put(0x64, 1);                         // NumberOfProcessors
+    peb.Put(0x64, Processors());              // NumberOfProcessors
     const long long critical = -2592000ll * 10000000;    // 30 days
     memcpy(peb.bytes.data() + 0x70, &critical, 8);
     peb.Put(0x78, 0x100000);                  // heap: segment reserve and commit, decommit thresholds
@@ -344,16 +359,21 @@ std::shared_ptr<Process> Kernel::NewProcess()
     made.SetFaultHook(OnFault, this);
     process->counted = !options.blocks;    // the count is cheaper than a hook on every block
     made.SetBudgetHook(OnBudget, this, process->counted);
+    made.SetPauseHook(OnPause, this);
     // The shared data, which only the kernel writes.
     if (!process->memory->Place(SharedData, 0x1000, Page::ReadOnly, shared_data))
         return Fail("The shared data cannot be mapped"), nullptr;
-    made.Map(Gdt, 0x1000, X86::Prot::Read | X86::Prot::Write);
+    made.Map(Gdt, GdtBytes, X86::Prot::Read | X86::Prot::Write);
     auto segment = [](unsigned long long base, unsigned long long access) {
         return 0x00cf00000000ffffull | access << 40 | (base & 0xffffff) << 16 | (base >> 24) << 56;
     };
     const unsigned long long table[] = {0, segment(0, 0x9a), segment(0, 0x92), segment(0, 0xfa), segment(0, 0xf2), 0,
                                         segment(Kpcr, 0x92), segment(0, 0xf2)};
-    made.Write(Gdt, table, sizeof table);
+    // One for each thread that runs beside others: they differ in the block
+    // that FS shows. The first one serves all that take turns.
+    static_assert(sizeof table == TableBytes);
+    for (unsigned at = 0; at < (options.threads ? GdtBytes : TableBytes); at += TableBytes)
+        made.Write(Gdt + at, table, sizeof table);
     X86::DescriptorTable gdt;
     gdt.base = Gdt;
     gdt.limit = sizeof table - 1;
@@ -473,6 +493,7 @@ std::shared_ptr<Thread> Kernel::NewThread(Process &owner, unsigned eip, unsigned
     if (!good)
         return nullptr;
     threads.push_back(thread);
+    Host(thread);
     return thread;
 }
 bool Kernel::SaveContext(unsigned address, unsigned eax)
@@ -529,14 +550,23 @@ void Kernel::SwitchTo(Thread &thread)
         return;
     if (current && current->state != Thread::State::Ended)
     {
-        cpu->Save(current->registers);
+        if (!current->view || current->view != cpu)
+            cpu->Save(current->registers);
         if (current->in_kernel)
             current->exceptions = system->Get<unsigned>(Kpcr);
     }
-    Enter(thread.Space());
-    cpu->Restore(thread.registers);
     current = &thread;
+    Enter(thread.Space());
+    if (!thread.view || thread.view != cpu)
+        cpu->Restore(thread.registers);
     SetThreadBlock(thread);
+}
+void Kernel::PointTable(Thread &thread)
+{
+    X86::DescriptorTable table;
+    table.base = Gdt + thread.slot * TableBytes;
+    table.limit = TableBytes - 1;
+    thread.view->SetWide(Reg::Gdtr, &table);
 }
 void Kernel::SetThreadBlock(Thread &thread)
 {
@@ -544,7 +574,8 @@ void Kernel::SetThreadBlock(Thread &thread)
     // in the kernel, each a descriptor of the table.
     const unsigned long long base = thread.teb;
     const unsigned long long descriptor = 0x00cff2000000ffffull | (base & 0xffffff) << 16 | (base >> 24) << 56;
-    cpu->Write(Gdt + (TebSelector & ~7u), &descriptor, 8);
+    if (!thread.slot || now == thread.process)    // the table of the same number elsewhere is another thread's
+        cpu->Write(Gdt + thread.slot * TableBytes + (TebSelector & ~7u), &descriptor, 8);
     Set(Reg::Fs, thread.in_kernel ? KpcrSelector : TebSelector);
     if (!thread.kernel_top)
         return;
@@ -576,6 +607,12 @@ void Kernel::EndThread(Thread &thread, unsigned status)
     for (const auto &one : processes)
         if (one.get() == thread.process && !others)
             windows = windows || HasWindows(one);
+    if (thread.in_user)    // by another one: it comes and ends itself
+    {
+        thread.finish = !windows;
+        thread.suspended = 0;
+        return thread.view->RequestStop();
+    }
     if (!windows || ended)
         return FinishThread(thread);
     thread.suspended = 0;
@@ -588,6 +625,7 @@ void Kernel::EndThread(Thread &thread, unsigned status)
         thread.has_result = true;
         thread.state = Thread::State::Ready;
     }
+    Rouse(thread);
 }
 void Kernel::Leave(Thread &thread)
 {
@@ -612,6 +650,7 @@ void Kernel::Leave(Thread &thread)
 void Kernel::FinishThread(Thread &thread)
 {
     thread.state = Thread::State::Ended;
+    Rouse(thread);
     thread.wait.clear();
     thread.returns.clear();
     for (auto &[handle, entry] : thread.process->handles)
@@ -741,14 +780,14 @@ void Kernel::Trap(Thread &thread, unsigned error)
     Record record = {};
     record.address = Get(Reg::Eip);
     memory->kernel = true;
-    if (interrupt == 0x2c)
+    if (outcome.interrupt == 0x2c)
     {
         // The engines stand on the instruction or behind it.
         const unsigned at = gates.contains(record.address) ? record.address : record.address - 2;
         if (gates.contains(at))
             return PassGate(thread, at);
     }
-    if (interrupt == 0x2b && !thread.in_kernel)
+    if (outcome.interrupt == 0x2b && !thread.in_kernel)
     {
         // The short way of USER32 to NtCallbackReturn
         const unsigned answer[3] = {Get(Reg::Ecx), Get(Reg::Edx), Get(Reg::Eax)};
@@ -756,7 +795,7 @@ void Kernel::Trap(Thread &thread, unsigned error)
             Set(Reg::Eax, status);
         return;
     }
-    if (interrupt == 0x2d)
+    if (outcome.interrupt == 0x2d)
     {
         // The debug service of DbgPrint: EAX 1, text and length in ECX and
         // EDX. The INT3 behind it is for debuggers that take the call.
@@ -770,7 +809,7 @@ void Kernel::Trap(Thread &thread, unsigned error)
         Set(Reg::Eip, Get(Reg::Eip) + 1);
         return;
     }
-    if (interrupt == 3)
+    if (outcome.interrupt == 3)
     {
         // The engines differ in where they stop; Windows names the INT3.
         unsigned char before = 0;
@@ -779,35 +818,35 @@ void Kernel::Trap(Thread &thread, unsigned error)
         record.code = Breakpoint;
         record.count = 1;
     }
-    else if (interrupt == 1)
+    else if (outcome.interrupt == 1)
         record.code = SingleStep;
-    else if (interrupt == 0)
+    else if (outcome.interrupt == 0)
         record.code = IntegerDivide;
-    else if (interrupt == 6 || error == X86::CpuError::InvalidInstruction)
+    else if (outcome.interrupt == 6 || error == X86::CpuError::InvalidInstruction)
         record.code = IllegalInstruction;
-    else if (faulted && X86::CpuMemoryError(error))
+    else if (outcome.faulted && X86::CpuMemoryError(error))
     {
         using X86::CpuFault;
-        const unsigned rights = memory->Rights(fault_address);
-        if (fault_kind == CpuFault::FetchProtected && (AddressSpace::CpuRights(rights) & X86::Prot::Read))
+        const unsigned rights = memory->Rights(outcome.fault_address);
+        if (outcome.fault_kind == CpuFault::FetchProtected && (AddressSpace::CpuRights(rights) & X86::Prot::Read))
         {
-            Log(Format("code in a page of data at %08x", fault_address));
-            memory->SetPage(fault_address, AddressSpace::CpuRights(rights) & X86::Prot::Write ? Page::ExecuteReadWrite
+            Log(Format("code in a page of data at %08x", outcome.fault_address));
+            memory->SetPage(outcome.fault_address, AddressSpace::CpuRights(rights) & X86::Prot::Write ? Page::ExecuteReadWrite
                                                                                               : Page::ExecuteRead);
-            cpu->InvalidateCode(fault_address & ~0xfffu, 0x1000);
+            cpu->InvalidateCode(outcome.fault_address & ~0xfffu, 0x1000);
             return;
         }
         record.count = 2;
-        record.information[0] = fault_kind == CpuFault::WriteUnmapped || fault_kind == CpuFault::WriteProtected ? 1 : 0;
-        record.information[1] = fault_address;
+        record.information[0] = outcome.fault_kind == CpuFault::WriteUnmapped || outcome.fault_kind == CpuFault::WriteProtected ? 1 : 0;
+        record.information[1] = outcome.fault_address;
         record.code = AccessViolation;
         if (rights & Page::Guard)
         {
-            memory->SetPage(fault_address, rights & ~Page::Guard);
+            memory->SetPage(outcome.fault_address, rights & ~Page::Guard);
             record.code = GuardPage;
         }
     }
-    else if (interrupt >= 0)
+    else if (outcome.interrupt >= 0)
     {
         // A software interrupt without a gate is a general protection fault.
         record.code = AccessViolation;
@@ -956,10 +995,75 @@ void Kernel::Schedule()
             std::this_thread::sleep_for(std::chrono::nanoseconds((next - now) * 100));
     }
 }
+void Kernel::Prepare(Thread &thread)
+{
+    memory->kernel = true;
+    if (thread.dying && !thread.leaving && !thread.in_kernel)
+    {
+        if (thread.finish)
+            FinishThread(thread);
+        else
+            Leave(thread);
+        if (thread.state == Thread::State::Ended)
+            return;
+    }
+    if (thread.has_result)
+    {
+        unsigned status = thread.result;
+        if (const auto rest = std::move(thread.resume))
+        {
+            thread.resume = nullptr;
+            memory->kernel = true;
+            status = rest(status);
+        }
+        Set(Reg::Eax, status);
+    }
+    if (thread.has_apc)
+        DeliverApc(thread);
+    thread.has_result = thread.has_apc = false;
+    RefreshSharedData();
+    outcome.interrupt = -1;
+    outcome.faulted = outcome.slice_over = false;
+    outcome.blocks = Slice;
+    if (now->counted)
+        cpu->Budget(Slice);
+}
+bool Kernel::Finish(Thread &thread, unsigned error)
+{
+    if (outcome.interrupt == 0x2e)
+    {
+        turn_over = false;
+        Call(thread);
+        return turn_over;
+    }
+    if (outcome.interrupt >= 0 || error)
+        Trap(thread, error);
+    else if (outcome.slice_over)
+        return true;
+    else
+    {
+        // Unicorn carries out HLT and stands behind it. An engine that was
+        // asked to stop from outside (RequestStop) stands anywhere.
+        unsigned char before = 0;
+        const unsigned eip = Get(Reg::Eip);
+        const bool halted = memory->Get(eip - 1, before) && before == 0xf4;
+        if (thread.view && !halted)
+            return false;
+        if (halted)
+            Set(Reg::Eip, eip - 1);
+        Trap(thread, X86::CpuError::Exception);
+    }
+    return false;
+}
 bool Kernel::Run()
 {
+    // Before the first processor is made.
+    options.threads = options.threads && !getenv("NEOXP_ONE_THREAD") && !options.blocks && X86::ProcessCpuBackend() == X86::CpuBackend::Fex;
+    X86::HostThreads(options.threads);
     if (!Start())
         return false;
+    if (options.threads)
+        Supervise();
     bool next = true;
     unsigned long long turn_ends = 0;
     while (!ended)
@@ -977,57 +1081,10 @@ bool Kernel::Run()
             break;
         if (!spent.empty())
             Reap();
-        next = false;
-        memory->kernel = true;
-        if (current->dying && !current->leaving && !current->in_kernel)
-        {
-            Leave(*current);
-            if (current->state == Thread::State::Ended)
-            {
-                next = true;
-                continue;
-            }
-        }
-        if (current->has_result)
-        {
-            unsigned status = current->result;
-            if (const auto rest = std::move(current->resume))
-            {
-                current->resume = nullptr;
-                memory->kernel = true;
-                status = rest(status);
-            }
-            Set(Reg::Eax, status);
-        }
-        if (current->has_apc)
-            DeliverApc(*current);
-        current->has_result = current->has_apc = false;
-        RefreshSharedData();
-        interrupt = -1;
-        faulted = slice_over = false;
-        blocks = Slice;
-        if (now->counted)
-            cpu->Budget(Slice);
-        const unsigned error = cpu->Run(Get(Reg::Eip), 0);
-        if (interrupt == 0x2e)
-        {
-            turn_over = false;
-            Call(*current);
-            next = turn_over;
-        }
-        else if (interrupt >= 0 || error)
-            Trap(*current, error);
-        else if (slice_over)
-            next = true;
-        else
-        {
-            // Unicorn carries out HLT and stands behind it.
-            unsigned char before = 0;
-            const unsigned eip = Get(Reg::Eip);
-            if (memory->Get(eip - 1, before) && before == 0xf4)
-                Set(Reg::Eip, eip - 1);
-            Trap(*current, X86::CpuError::Exception);
-        }
+        Prepare(*current);
+        next = current->state == Thread::State::Ended;
+        if (!next)
+            next = Finish(*current, cpu->Run(Get(Reg::Eip), 0));
     }
     if (options.keep)
         WriteRegistry();

@@ -129,6 +129,14 @@ class Sockets
     // `milliseconds` pass. A runner that has nothing to run calls it instead
     // of sleeping.
     virtual void Wait(U milliseconds) = 0;
+    // The same for chosen sockets and bits (Readable, Writable), and for a
+    // runner with more than one host thread: Watch takes the list, WaitWatched
+    // blocks, and Interrupt ends that from any host thread. Watch answers
+    // false where a host has none of this.
+    struct Watched { int id; U bits; };
+    virtual bool Watch(const Watched *list, U count) { (void)list; (void)count; return false; }
+    virtual void WaitWatched(U milliseconds) { (void)milliseconds; }
+    virtual void Interrupt() {}
     // The resolver of the host, asynchronous: a lookup can take seconds and
     // the guest keeps running meanwhile. Query starts a forward lookup of
     // `name`, or a reverse lookup of `address` when `name` is null, and

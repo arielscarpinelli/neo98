@@ -64,6 +64,12 @@ CASES = {
     'window': ('C:\\WINDOW.EXE', [], {
         'the program draws its window and ends': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log,
     }),
+    'parallel': ('C:\\PARALLEL.EXE', [], {
+        'threads work beside each other': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log,
+    }),
+    'one-thread': ('C:\\PARALLEL.EXE', [], {
+        'threads take turns': lambda log, one, two, out: 'ended with status 00000000' in log and '  BAD  ' not in log and '  processors: 1\n' in log,
+    }),
     'sound': ('C:\\TONE.EXE', [], {
         'WINMM plays waves and a note': lambda log, one, two, out: '  ok   and closes' in log and '  BAD  ' not in log,
         'a second of 441 Hz is heard, and the note': lambda log, one, two, out: 0.95 <= tones(out / 'sound.wav')[0] <= 1.1 and tones(out / 'sound.wav')[1] > 0.3,
@@ -97,7 +103,7 @@ def run(name, runner, disk, trace):
     with tempfile.TemporaryDirectory() as folder:
         disk = nt_disk.linked(disk, folder, {'winlogon.exe': runner.parent / 'winlogon.exe',
                                             'neosound.drv': runner.parent / 'neosound.drv'})
-        for made in ('window.exe', 'tone.exe'):
+        for made in ('window.exe', 'tone.exe', 'parallel.exe'):
             (disk / made.upper()).unlink(missing_ok=True)
             (disk / made.upper()).symlink_to((runner.parent / made).resolve())
         out = disk / 'OUT'
@@ -109,7 +115,7 @@ def run(name, runner, disk, trace):
             # In what is typed a backslash and an n are the Enter key.
             text = text.replace(word, value.replace('\\', '\\\\') if word == '{out}' else value)
         steps.write_text(text)
-        command = [str(runner), *trace, '--sound', str(out / 'sound.wav'), '--system', '--userinit', program, '--limit', '3000000', *(['--script', str(steps)] if script else []),
+        command = [str(runner), *(['--one-thread'] if name == 'one-thread' else []), *trace, '--sound', str(out / 'sound.wav'), '--system', '--userinit', program, '--limit', '3000000', *(['--script', str(steps)] if script else []),
                    str(disk), SYSTEM + 'smss.exe']
         try:
             result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=100)
@@ -133,6 +139,7 @@ def main():
     runner = test_nt_probe.build_runner(neo98.tool_environment())
     nt_build.build(ROOT / 'tools/nt_logon.c', runner.parent / 'winlogon.exe', test_nt_probe.tool, runner.parent)
     nt_build.build(ROOT / 'tools/nt_window.c', runner.parent / 'window.exe', test_nt_probe.tool, runner.parent)
+    nt_build.build(ROOT / 'tools/nt_parallel.c', runner.parent / 'parallel.exe', test_nt_probe.tool, runner.parent)
     nt_build.build(ROOT / 'tools/nt_tone.c', runner.parent / 'tone.exe', test_nt_probe.tool, runner.parent)
     nt_build.build(ROOT / 'tools/nt_sound_driver.c', runner.parent / 'neosound.drv', test_nt_probe.tool, runner.parent, library=True)
     good = True

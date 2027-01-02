@@ -390,6 +390,7 @@ std::shared_ptr<Thread> Kernel::NewSystemThread(Process &owner, std::function<vo
     cpu->Restore(saved);
     cpu->FreeContext(saved);
     Enter(before);
+    Host(thread);
     return thread;
 }
 // --------------------------------------------------- exceptions in the kernel

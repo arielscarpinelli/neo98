@@ -108,7 +108,7 @@ void Kernel::Post(const Input &input)
         else
             inbox.push_back(input);
     }
-    inbox_filled.notify_one();
+    StirSupervisor();
 }
 void Kernel::TakeInput()
 {

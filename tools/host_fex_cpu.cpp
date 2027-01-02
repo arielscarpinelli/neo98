@@ -14,6 +14,7 @@
 #include "../src/x86_cpu.h"
 #include "../src/x86_state.h"
 
+#include <FEXCore/Utils/ArchHelpers/Arm64.h>
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
@@ -151,7 +152,8 @@ void GlobalInit()
         Set(CONFIG_SMCCHECKS, !strcmp(smc, "full") ? "2" : !strcmp(smc, "none") ? "0" : "1");
     // Every guest thread runs as a fiber on one host thread: no memory model
     // to emulate between guest threads.
-    Set(CONFIG_TSOENABLED, "0");
+    // With host threads (HostThreads) there is one, as FEX itself has it.
+    Set(CONFIG_TSOENABLED, HostThreads() ? "1" : "0");
     Set(CONFIG_VECTORTSOENABLED, "0");
     Set(CONFIG_MEMCPYSETTSOENABLED, "0");
     // x87 with 64-bit doubles: a Win32 thread starts at 53-bit precision
@@ -205,9 +207,11 @@ class FexCpu final : public Cpu
   public:
     struct Syscalls final : FEXCore::HLE::SyscallHandler
     {
-        FexCpu *cpu = nullptr;
+        FexCpu *first = nullptr;
+        FexCpu *Caller() const { return first->shared->parallel && running ? running : first; }
         void HandleSyscall(FEXCore::Core::CpuStateFrame *) override
         {
+            FexCpu *const cpu = Caller();
             // A Run inside the handler (a callback of a gate served here) has
             // syscalls of its own.
             const bool outer = cpu->in_syscall;
@@ -228,7 +232,7 @@ class FexCpu final : public Cpu
         FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(FEXCore::Core::InternalThreadState *,
                                                                     uint64_t address) override
         {
-            return cpu->ExecutableRange(address);
+            return Caller()->ExecutableRange(address);
         }
         std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(FEXCore::Core::InternalThreadState *,
                                                                                       uint64_t) override
@@ -237,12 +241,12 @@ class FexCpu final : public Cpu
         }
         void MarkGuestExecutableRange(FEXCore::Core::InternalThreadState *, uint64_t start, uint64_t length) override
         {
-            cpu->MarkCode(start, length);
+            Caller()->MarkCode(start, length);
         }
         // A block that found its bytes changed drops itself.
         void InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState *, uint64_t start, uint64_t length) override
         {
-            cpu->InvalidateRange(start, length);
+            Caller()->InvalidateRange(start, length);
         }
     };
     struct Signals final : FEXCore::SignalDelegator
@@ -256,27 +260,222 @@ class FexCpu final : public Cpu
         unsigned error = CpuError::Ok;
     };
 
-    fextl::unique_ptr<FEXCore::Context::Context> ctx;
-    FEXCore::Core::InternalThreadState *thread = nullptr;
-    Syscalls syscalls;
-    Signals signals;
-    uint8_t *window = nullptr, *reservation = nullptr;
-    FexPlatform::PrivateMemory private_memory;
-    uint8_t *direct = nullptr, *read_ok = nullptr, *write_ok = nullptr;
-    // Diagnostics per code page, and fault counts per guest instruction.
-    // The 4-GiB count table is demand-zero; only faulting code touches it.
-    uint8_t *checked_code = nullptr, *access_emulations = nullptr;
-    uint8_t *pages = nullptr, *write_reported = nullptr; // GuestPages entries
-    uint8_t *host_backed = nullptr; // one per host page
-    uint8_t *checked = nullptr, *drops = nullptr, *host_prot = nullptr, *has_side = nullptr, *emul = nullptr; // per host page
-    // Private guest pages inside a shared host page: their own 4 KiB.
-    std::unordered_map<unsigned, uint8_t *> side;
-    std::unordered_map<uint64_t, uint64_t> emulated_pages;
-    // Guest pages a fetch failed on. FEXCore keeps the block it made for
-    // such an address (it raises the fault); when the page becomes usable
-    // (Map, Protect: the port grants the execute right on demand) that block
-    // has to go.
-    std::unordered_map<unsigned, bool> failed_fetch;
+    // What the threads of a guest process have in common: its memory and the
+    // rights on it, its translated code and its hooks. Each thread is a FexCpu
+    // of its own (Cpu::NewThread); most processes have only one.
+    struct Process
+    {
+        std::vector<FexCpu *> threads;
+        fextl::unique_ptr<FEXCore::Context::Context> ctx;
+        Syscalls syscalls;
+        Signals signals;
+        uint8_t *window = nullptr, *reservation = nullptr;
+        FexPlatform::PrivateMemory private_memory;
+        uint8_t *direct = nullptr, *read_ok = nullptr, *write_ok = nullptr;
+        // Diagnostics per code page, and fault counts per guest instruction.
+        // The 4-GiB count table is demand-zero; only faulting code touches it.
+        uint8_t *checked_code = nullptr, *access_emulations = nullptr;
+        uint8_t *pages = nullptr, *write_reported = nullptr; // GuestPages entries
+        uint8_t *host_backed = nullptr; // one per host page
+        uint8_t *checked = nullptr, *drops = nullptr, *host_prot = nullptr, *has_side = nullptr, *emul = nullptr; // per host page
+        // Private guest pages inside a shared host page: their own 4 KiB.
+        std::unordered_map<unsigned, uint8_t *> side;
+        std::unordered_map<uint64_t, uint64_t> emulated_pages;
+        // Guest pages a fetch failed on. FEXCore keeps the block it made for
+        // such an address (it raises the fault); when the page becomes usable
+        // (Map, Protect: the port grants the execute right on demand) that block
+        // has to go.
+        std::unordered_map<unsigned, bool> failed_fetch;
+        // Host page -> the host bytes MapHost shares into it.
+        std::unordered_map<uint64_t, uint64_t> shared_source;
+        unsigned long long smc_restarts = 0, smc_drops = 0, side_pages = 0, budget_exits = 0, emulations = 0, debug_faults = 0, checked_code_pages = 0;
+        unsigned long long memory_faults = 0, write_faults = 0;
+        unsigned long long x87_switches = 0;
+        // Back to doubles (X87ReturnToDoubles): the process was switched by the
+        // guest, the time since the guest last showed 64-bit precision, when it
+        // last came back, and how many switches in a row followed soon after that.
+        bool x87_may_return = false;
+        uint64_t x87_below_full_since = 0, x87_returned_at = 0;
+        unsigned x87_soon_again = 0;
+        struct
+        {
+            unsigned begin = 0, end = 0;
+            GateHook hook = nullptr;
+            void *context = nullptr;
+        } gate;
+        struct
+        {
+            FaultHook hook = nullptr;
+            void *context = nullptr;
+        } fault;
+        struct
+        {
+            InterruptHook hook = nullptr;
+            void *context = nullptr;
+        } interrupt;
+        struct
+        {
+            BudgetHook hook = nullptr;
+            void *context = nullptr;
+        } budget;
+        struct
+        {
+            WriteHook hook = nullptr;
+            void *context = nullptr;
+        } writes;
+        struct
+        {
+            PortInputHook input = nullptr;
+            PortOutputHook output = nullptr;
+            void *context = nullptr;
+        } ports;
+        // Host threads that run this process at the same time. The tables and
+        // the cached blocks change only under the lock FEXCore invalidates
+        // with; who holds it may take it again. A compiling thread has a
+        // share of that lock and marks its pages under the second one.
+        bool parallel = false;
+        std::atomic<pthread_t> owner {};
+        unsigned depth = 0;
+        std::mutex marks;
+        // What allows no other thread in translated code at all (Pause).
+        std::mutex pause;
+        std::atomic<bool> pausing {false};
+        std::atomic<unsigned> inside {0};
+        PauseHook pause_hook = nullptr;
+        void *pause_context = nullptr;
+        void Waiting(bool on) const
+        {
+            if (pause_hook)
+                pause_hook(on, pause_context);
+        }
+
+        ~Process();
+    };
+    const std::shared_ptr<Process> shared;
+    decltype(Process::ctx) &ctx = shared->ctx;
+    decltype(Process::syscalls) &syscalls = shared->syscalls;
+    decltype(Process::signals) &signals = shared->signals;
+    decltype(Process::window) &window = shared->window;
+    decltype(Process::reservation) &reservation = shared->reservation;
+    decltype(Process::private_memory) &private_memory = shared->private_memory;
+    decltype(Process::direct) &direct = shared->direct;
+    decltype(Process::read_ok) &read_ok = shared->read_ok;
+    decltype(Process::write_ok) &write_ok = shared->write_ok;
+    decltype(Process::checked_code) &checked_code = shared->checked_code;
+    decltype(Process::access_emulations) &access_emulations = shared->access_emulations;
+    decltype(Process::pages) &pages = shared->pages;
+    decltype(Process::write_reported) &write_reported = shared->write_reported;
+    decltype(Process::host_backed) &host_backed = shared->host_backed;
+    decltype(Process::checked) &checked = shared->checked;
+    decltype(Process::drops) &drops = shared->drops;
+    decltype(Process::host_prot) &host_prot = shared->host_prot;
+    decltype(Process::has_side) &has_side = shared->has_side;
+    decltype(Process::emul) &emul = shared->emul;
+    decltype(Process::side) &side = shared->side;
+    decltype(Process::emulated_pages) &emulated_pages = shared->emulated_pages;
+    decltype(Process::failed_fetch) &failed_fetch = shared->failed_fetch;
+    decltype(Process::shared_source) &shared_source = shared->shared_source;
+    decltype(Process::smc_restarts) &smc_restarts = shared->smc_restarts;
+    decltype(Process::smc_drops) &smc_drops = shared->smc_drops;
+    decltype(Process::side_pages) &side_pages = shared->side_pages;
+    decltype(Process::budget_exits) &budget_exits = shared->budget_exits;
+    decltype(Process::emulations) &emulations = shared->emulations;
+    decltype(Process::debug_faults) &debug_faults = shared->debug_faults;
+    decltype(Process::checked_code_pages) &checked_code_pages = shared->checked_code_pages;
+    decltype(Process::memory_faults) &memory_faults = shared->memory_faults;
+    decltype(Process::write_faults) &write_faults = shared->write_faults;
+    decltype(Process::x87_switches) &x87_switches = shared->x87_switches;
+    decltype(Process::x87_may_return) &x87_may_return = shared->x87_may_return;
+    decltype(Process::x87_below_full_since) &x87_below_full_since = shared->x87_below_full_since;
+    decltype(Process::x87_returned_at) &x87_returned_at = shared->x87_returned_at;
+    decltype(Process::x87_soon_again) &x87_soon_again = shared->x87_soon_again;
+    decltype(Process::gate) &gate = shared->gate;
+    decltype(Process::fault) &fault = shared->fault;
+    decltype(Process::interrupt) &interrupt = shared->interrupt;
+    decltype(Process::budget) &budget = shared->budget;
+    decltype(Process::writes) &writes = shared->writes;
+    decltype(Process::ports) &ports = shared->ports;
+
+    explicit FexCpu(std::shared_ptr<Process> process = std::make_shared<Process>()) : shared(std::move(process)) {}
+    struct World
+    {
+        explicit World(FexCpu &cpu) : process(cpu.shared->parallel ? cpu.shared.get() : nullptr)
+        {
+            if (!process)
+                return;
+            if (process->owner.load(std::memory_order_relaxed) != pthread_self())
+            {
+                process->ctx->GetCodeInvalidationMutex().lock();
+                process->owner.store(pthread_self(), std::memory_order_relaxed);
+            }
+            ++process->depth;
+        }
+        World(const World &) = delete;
+        ~World() { Release(); }
+        void Release()
+        {
+            if (process && !--process->depth)
+            {
+                process->owner.store({}, std::memory_order_relaxed);
+                process->ctx->GetCodeInvalidationMutex().unlock();
+            }
+            process = nullptr;
+        }
+        Process *process;
+    };
+    // The other threads leave translated code, at the latest at the next block
+    // of the guest, and wait in front of it until this goes. The caller is
+    // outside of it and holds nothing another thread could wait for.
+    struct Pause
+    {
+        explicit Pause(FexCpu &cpu) : process(cpu.shared->parallel ? cpu.shared.get() : nullptr)
+        {
+            if (!process)
+                return;
+            process->Waiting(true);
+            process->pause.lock();
+            process->pausing.store(true);
+            while (process->inside.load())
+            {
+                {
+                    // Again and again: the count of a thread may be written
+                    // over by the block it is in.
+                    World world(cpu);
+                    for (auto *other : process->threads)
+                        __atomic_store_n(&other->State().NEO98Budget, -1, __ATOMIC_RELAXED);
+                }
+                usleep(20);
+            }
+            process->Waiting(false);
+        }
+        Pause(const Pause &) = delete;
+        ~Pause()
+        {
+            if (!process)
+                return;
+            process->pausing.store(false);
+            process->pausing.notify_all();
+            process->pause.unlock();
+        }
+        Process *process;
+    };
+    void Execute()
+    {
+        if (!shared->parallel)
+            return ctx->ExecuteThread(thread);
+        for (;;)
+        {
+            shared->inside.fetch_add(1);
+            if (!shared->pausing.load())
+                break;
+            shared->inside.fetch_sub(1);
+            shared->Waiting(true);
+            shared->pausing.wait(true);
+            shared->Waiting(false);
+        }
+        ctx->ExecuteThread(thread);
+        shared->inside.fetch_sub(1);
+    }
     void ForgetFailedFetches(unsigned address, unsigned size)
     {
         if (failed_fetch.empty())
@@ -290,67 +489,28 @@ class FexCpu final : public Cpu
             InvalidateRange(p << GuestPageBits, 1u << GuestPageBits);
         }
     }
+    FEXCore::Core::InternalThreadState *thread = nullptr;
     RunFrame *active = nullptr;
     uint8_t *callret = nullptr;
     uint64_t callret_bytes = 0, callret_default = 0;
-    // Host page -> the host bytes MapHost shares into it.
-    std::unordered_map<uint64_t, uint64_t> shared_source;
     std::atomic<bool> stop_requested {false};
     unsigned fault_error = CpuError::Ok;
-    unsigned long long smc_restarts = 0, smc_drops = 0, side_pages = 0, budget_exits = 0, emulations = 0, debug_faults = 0, checked_code_pages = 0;
-    unsigned long long memory_faults = 0, write_faults = 0;
     unsigned fsw_shadow = 0, fip = 0, fdp = 0, fcs = 0, fds = 0, fop = 0, cr0 = 0, dr[6] = {};
     DescriptorTable gdtr, ldtr;
     unsigned until = 0;
     // Inside the syscall handler of FEXCore, where translated code may not be
     // dropped; a switch to 80-bit x87 waits for the next exit then.
     bool in_syscall = false, x87_switch_pending = false;
-    unsigned long long x87_switches = 0;
-    // Back to doubles (X87ReturnToDoubles): the process was switched by the
-    // guest, the time since the guest last showed 64-bit precision, when it
-    // last came back, and how many switches in a row followed soon after that.
-    bool x87_may_return = false;
-    uint64_t x87_below_full_since = 0, x87_returned_at = 0;
-    unsigned x87_soon_again = 0;
-    struct
-    {
-        unsigned begin = 0, end = 0;
-        GateHook hook = nullptr;
-        void *context = nullptr;
-    } gate;
-    struct
-    {
-        FaultHook hook = nullptr;
-        void *context = nullptr;
-    } fault;
-    struct
-    {
-        InterruptHook hook = nullptr;
-        void *context = nullptr;
-    } interrupt;
-    struct
-    {
-        BudgetHook hook = nullptr;
-        void *context = nullptr;
-    } budget;
-    struct
-    {
-        WriteHook hook = nullptr;
-        void *context = nullptr;
-    } writes;
-    struct
-    {
-        PortInputHook input = nullptr;
-        PortOutputHook output = nullptr;
-        void *context = nullptr;
-    } ports;
+    // The x87 registers of this thread hold 80 bits although the process
+    // still computes with doubles; the next Run switches it (Restore).
+    bool x87_extended = false;
 
     FEXCore::Core::CPUState &State() { return thread->CurrentFrame->State; }
     uint64_t HostPageBytes() const { return 1ull << host_page_bits; }
 
     ~FexCpu() override
     {
-        if (Debug())
+        if (Debug() && shared->threads.size() == 1)
         {
             unsigned checked_pages = 0;
             for (uint64_t h = 0; h < (WindowBytes >> host_page_bits); ++h)
@@ -373,37 +533,14 @@ class FexCpu final : public Cpu
             FexCpu *self = this;
             slot.compare_exchange_strong(self, nullptr);
         }
-        if (thread)
-            ctx->DestroyThread(thread);
-        ctx.reset();
-        if (reservation)
         {
-            munmap(reservation, ReservationBytes);
+            World world(*this);
+            std::erase(shared->threads, this);
+            if (thread)
+                ctx->DestroyThread(thread);
         }
-        if (checked_code && checked_code != MAP_FAILED)
-            munmap(checked_code, GuestPages);
-        if (access_emulations && access_emulations != MAP_FAILED)
-            munmap(access_emulations, WindowBytes);
-        for (auto &entry : side)
-            free(entry.second);
-        if (pages)
-            munmap(pages, GuestPages);
-        if (has_side && has_side != MAP_FAILED)
-            munmap(has_side, WindowBytes >> host_page_bits);
-        if (emul && emul != MAP_FAILED)
-            munmap(emul, WindowBytes >> host_page_bits);
-        if (host_backed)
-            munmap(host_backed, WindowBytes >> host_page_bits);
         if (callret)
             munmap(callret, callret_bytes);
-        if (checked)
-            munmap(checked, WindowBytes >> host_page_bits);
-        if (drops)
-            munmap(drops, WindowBytes >> host_page_bits);
-        if (host_prot && host_prot != MAP_FAILED)
-            munmap(host_prot, WindowBytes >> host_page_bits);
-        if (write_reported && write_reported != MAP_FAILED)
-            munmap(write_reported, GuestPages);
     }
     CpuBackend Backend() const override { return CpuBackend::Fex; }
     unsigned ImageDataPageSize() const override { return host_page_bits == 14 ? 16384 : 0; }
@@ -508,7 +645,7 @@ class FexCpu final : public Cpu
             return CpuError::NoMemory;
         if (pages == MAP_FAILED || host_backed == MAP_FAILED || checked == MAP_FAILED || drops == MAP_FAILED)
             return CpuError::NoMemory;
-        syscalls.cpu = this;
+        syscalls.first = this;
         FexPlatform::JitWritable(true);
         ctx = FEXCore::Context::Context::CreateNewContext(host_features);
         ctx->SetSignalDelegator(&signals);
@@ -520,8 +657,6 @@ class FexCpu final : public Cpu
         FexPlatform::JitWritable(false);
         if (!initialized || !thread)
             return CpuError::Resource;
-        auto &state = State();
-        state.GuestMemBase = reinterpret_cast<uint64_t>(window);
         // FEXCore reads guest code through the direct view.
         ctx->NEO98SetCodeView(direct - window);
         // Page by page, because a private page in a shared host page keeps
@@ -536,6 +671,22 @@ class FexCpu final : public Cpu
                 return static_cast<FexCpu *>(opaque)->GuestBytes((unsigned)page);
             },
             this);
+        if (const unsigned error = OpenThread())
+            return error;
+        shared->parallel = HostThreads();
+        for (auto &slot : live)    // the first thread stands for the others
+        {
+            FexCpu *empty = nullptr;
+            if (slot.compare_exchange_strong(empty, this))
+                return CpuError::Ok;
+        }
+        return CpuError::Resource;
+    }
+    // What every thread has for itself.
+    unsigned OpenThread()
+    {
+        auto &state = State();
+        state.GuestMemBase = reinterpret_cast<uint64_t>(window);
         // The call-return stack of FEXCore, with a guard page on both sides;
         // the embedder owns it (as FEX's Windows frontend does).
         callret_bytes = FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE + 2 * HostPageBytes();
@@ -567,13 +718,27 @@ class FexCpu final : public Cpu
         memory = direct;
         page_read = read_ok;
         page_write = write_ok;
-        for (auto &slot : live)
+        shared->threads.push_back(this);
+        return CpuError::Ok;
+    }
+    unsigned NewThread(Cpu *&cpu) override
+    {
+        if (!shared->parallel)
+            return CpuError::Resource;
+        auto *made = new FexCpu(shared);
+        World world(*this);
+        FexPlatform::JitWritable(true);
+        made->thread = ctx->CreateThread();
+        FexPlatform::JitWritable(false);
+        const unsigned error = made->thread ? made->OpenThread() : unsigned(CpuError::Resource);
+        world.Release();
+        if (error)
         {
-            FexCpu *empty = nullptr;
-            if (slot.compare_exchange_strong(empty, this))
-                return CpuError::Ok;
+            delete made;
+            return error;
         }
-        return CpuError::Resource;
+        cpu = made;
+        return CpuError::Ok;
     }
 
     // ------------------------------------------------------------ memory
@@ -774,6 +939,7 @@ class FexCpu final : public Cpu
 
     unsigned Map(unsigned address, unsigned size, unsigned prot) override
     {
+        World world(*this);
         if (!Aligned(address, size))
             return CpuError::Argument;
         if (AnyMappedGuest(address, size))
@@ -834,6 +1000,7 @@ class FexCpu final : public Cpu
     // are never touched.
     unsigned MapHost(unsigned address, unsigned size, unsigned prot, void *host) override
     {
+        World world(*this);
         const uint64_t mask = HostPageBytes() - 1, source = reinterpret_cast<uint64_t>(host);
         if (!Aligned(address, size) || ((source - address) & mask))
         {
@@ -905,6 +1072,7 @@ class FexCpu final : public Cpu
     }
     unsigned Unmap(unsigned address, unsigned size) override
     {
+        World world(*this);
         if (!Aligned(address, size))
             return CpuError::Argument;
         if (!AllMapped(address, size))
@@ -950,6 +1118,7 @@ class FexCpu final : public Cpu
     }
     unsigned Protect(unsigned address, unsigned size, unsigned prot) override
     {
+        World world(*this);
         if (!Aligned(address, size))
             return CpuError::Argument;
         if (!AllMapped(address, size))
@@ -1053,6 +1222,7 @@ class FexCpu final : public Cpu
     // the pages lose their code mark.
     void DropCode(uint64_t address, uint64_t size)
     {
+        World world(*this);
         if (!size) return;
         const uint64_t end = ((address + size - 1) >> GuestPageBits) + 1;
         for (uint64_t page = address >> GuestPageBits; page < end;)
@@ -1071,6 +1241,7 @@ class FexCpu final : public Cpu
     }
     void DropPage(unsigned page)
     {
+        World world(*this);
         InvalidateRange((uint64_t)page << GuestPageBits, 1u << GuestPageBits);
         pages[page] &= ~PageCode;
         ApplyHost(page >> (host_page_bits - GuestPageBits));
@@ -1089,9 +1260,13 @@ class FexCpu final : public Cpu
         // Unlinking blocks rewrites translated code, which needs the JIT
         // pages writable for this thread.
         FexPlatform::JitWriteScope writable;
-        std::unique_lock lock(ctx->GetCodeInvalidationMutex());
+        World world(*this);
+        std::unique_lock lock(ctx->GetCodeInvalidationMutex(), std::defer_lock);
+        if (!world.process)
+            lock.lock();
         ctx->InvalidateCodeBuffersCodeRange(start, length);
-        ctx->InvalidateThreadCachedCodeRange(thread, start, length);
+        for (auto *each : shared->threads)
+            ctx->InvalidateThreadCachedCodeRange(each->thread, start, length);
     }
     unsigned InvalidateCode(unsigned address, unsigned size) override
     {
@@ -1114,8 +1289,12 @@ class FexCpu final : public Cpu
     void ClearCode()
     {
         FexPlatform::JitWriteScope writable;
-        std::unique_lock lock(ctx->GetCodeInvalidationMutex());
-        ctx->ClearCodeCache(thread);
+        World world(*this);
+        std::unique_lock lock(ctx->GetCodeInvalidationMutex(), std::defer_lock);
+        if (!world.process)
+            lock.lock();
+        for (auto *each : shared->threads)
+            ctx->ClearCodeCache(each->thread);
     }
     // The host bytes of a range, where one run of the direct view holds them.
     void *HostPointer(unsigned address, unsigned size) override
@@ -1137,6 +1316,9 @@ class FexCpu final : public Cpu
     {
         if (!length || start >= WindowBytes)
             return;
+        std::unique_lock lock(shared->marks, std::defer_lock);
+        if (shared->parallel)
+            lock.lock();
         // NEO98_FEX_DUMP_CODE=lo-hi (hex): the guest bytes of every
         // translation that starts in the range, for finding a block the JIT
         // gets wrong.
@@ -1311,7 +1493,7 @@ class FexCpu final : public Cpu
             return (sign << 63) | (0x7ffull << 52);
         return (sign << 63) | (uint64_t(e) << 52) | (kept & ((1ull << 52) - 1));
     }
-    bool X87Reduced() const { return ctx->NEO98X87Reduced(); }
+    bool X87Reduced() const { return ctx->NEO98X87Reduced() && !x87_extended; }
     // 64-bit precision that needs 80-bit values. 133Fh with any rounding
     // control does not: the CRT's math functions hold it for one call (patch
     // 0018).
@@ -1363,10 +1545,19 @@ class FexCpu final : public Cpu
     void X87Full()
     {
         x87_switch_pending = false;
-        if (!X87Reduced())
+        Pause pause(*this);
+        if (!ctx->NEO98X87Reduced())
+        {
+            x87_extended = false;
             return;
+        }
         ctx->NEO98SetX87Reduced(false);
-        RegistersToExtended(State());
+        for (auto *each : shared->threads)
+        {
+            if (!each->x87_extended)
+                RegistersToExtended(each->State());
+            each->x87_extended = false;
+        }
         ClearCode();
         X87Switched();
         if (Debug())
@@ -1639,6 +1830,7 @@ class FexCpu final : public Cpu
     unsigned Restore(const CpuContext *context) override
     {
         const auto &c = *reinterpret_cast<const FexContext *>(context);
+        x87_extended = false;
         CopyArchitectural(State(), c.state);
         if (c.x87_reduced && !X87Reduced())
             RegistersToExtended(State());
@@ -1647,7 +1839,9 @@ class FexCpu final : public Cpu
             // Saved in 80 bits, and the process has gone back to doubles
             // since. A thread still at 64-bit precision takes it to 80 bits
             // again with its registers as they are.
-            if (X87WantsFull(State().FCW))
+            if (shared->parallel)
+                x87_extended = x87_switch_pending = true;
+            else if (X87WantsFull(State().FCW))
             {
                 ctx->NEO98SetX87Reduced(false);
                 ClearCode();
@@ -1878,14 +2072,14 @@ class FexCpu final : public Cpu
                 break;
             if (x87_switch_pending)
                 X87Full();
-            else if (x87_may_return)
+            else if (x87_may_return && !shared->parallel)
                 X87ReturnToDoubles();
             s.NEO98Exit = 0;
             s.NEO98CycleOffset = CycleOffset();
             cpu_frame->SynchronousFaultData.FaultToTopAndGeneratedException = 0;
             fault_error = CpuError::Ok;
             cpu_frame->InSyscallInfo = 0;
-            ctx->ExecuteThread(thread);
+            Execute();
             if (StatsOn()) {
                 ++jit_exits;
                 PrintStats();
@@ -2131,6 +2325,11 @@ class FexCpu final : public Cpu
         __atomic_store_n(&State().NEO98Budget, -1, __ATOMIC_RELAXED);
     }
     void Budget(int blocks) override { State().NEO98Budget = blocks; }
+    void SetPauseHook(PauseHook hook, void *context) override
+    {
+        shared->pause_hook = hook;
+        shared->pause_context = context;
+    }
 
     unsigned SetGateHook(unsigned begin, unsigned end, GateHook hook, void *context) override
     {
@@ -2262,6 +2461,53 @@ class FexCpu final : public Cpu
         return true;
     }
 
+    // Reads and writes up to eight bytes as one access, for an emulated atomic
+    // instruction: another thread may be at them without a fault. next says
+    // what to write for the bytes that were there, or that nothing is.
+    template <typename F> bool GuestUpdate(unsigned address, unsigned size, uint64_t &old, bool &wrote, unsigned &refused, F &&next)
+    {
+        const bool device = device_access && address >= device_base && uint64_t(address) + size <= uint64_t(device_base) + device_size;
+        uint64_t value = 0;
+        wrote = false;
+        // Across sixteen bytes no instruction here does it in one piece.
+        if (device || (address & 15) + size > 16)
+        {
+            old = 0;
+            if (!GuestAccess(address, &old, size, false, refused))
+                return false;
+            return !next(old, value) || (wrote = true, GuestAccess(address, &value, size, true, refused));
+        }
+        const unsigned page = address >> GuestPageBits;
+        if (!Allowed(pages[page], true))
+        {
+            refused = address;
+            wrote = true;
+            return false;
+        }
+        BeforeGuestWrite(page);
+        uint8_t *const at = GuestBytes(page) + (address & ((1u << GuestPageBits) - 1));
+        auto swap = [&](auto seen) {
+            auto *const word = reinterpret_cast<decltype(seen) *>(at);
+            __atomic_load(word, &seen, __ATOMIC_SEQ_CST);
+            for (;;)
+            {
+                old = seen;
+                if (!next(old, value))
+                    return;
+                if (__atomic_compare_exchange_n(word, &seen, decltype(seen)(value), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+                    return void(wrote = true);
+            }
+        };
+        switch (size)
+        {
+        case 1: swap(uint8_t {}); break;
+        case 2: swap(uint16_t {}); break;
+        case 4: swap(uint32_t {}); break;
+        default: swap(uint64_t {});
+        }
+        return true;
+    }
+
     // Registers of the interrupted host thread.
     struct Machine
     {
@@ -2320,6 +2566,29 @@ class FexCpu final : public Cpu
         const unsigned rt = in & 31, rn = (in >> 5) & 31;
         uint8_t data[32] = {};
         unsigned guest = 0;
+        // LDAPUR and STLUR: ordered, unscaled.
+        if ((in & 0x3f200c00) == 0x19000000)
+        {
+            const unsigned size = 1u << (in >> 30), opc = (in >> 22) & 3;
+            if (!guest_of(m.X(rn, true) + (int64_t)SignExtend((in >> 12) & 0x1ff, 9), size, guest))
+                return Emulated::Unknown;
+            write_out = !opc;
+            if (opc)
+            {
+                if (!GuestAccess(guest, data, size, false, refused))
+                    return Emulated::Refused;
+                LoadInteger(m, rt, data, size, opc >= 2, opc == 2);
+            }
+            else
+            {
+                const uint64_t value = m.X(rt, false);
+                memcpy(data, &value, size);
+                if (!GuestAccess(guest, data, size, true, refused))
+                    return Emulated::Refused;
+            }
+            FexPlatform::Pc(m.uc) += 4;
+            return Emulated::Done;
+        }
         // Load/store register: unsigned offset, unscaled, pre/post index,
         // register offset.
         if ((in & 0x3a000000) == 0x38000000)
@@ -2524,6 +2793,20 @@ class FexCpu final : public Cpu
                 const unsigned element = (in >> 30) & 1 ? 8 : 4;
                 if (!guest_of(address, 2 * element, guest))
                     return Emulated::Unknown;
+                if (element == 4)    // CMPXCHG8B
+                {
+                    const uint64_t low = 0xffffffffull, wanted = (m.X(rs, false) & low) | m.X(rs + 1, false) << 32;
+                    uint64_t old = 0;
+                    if (!GuestUpdate(guest, 8, old, write_out, refused, [&](uint64_t seen, uint64_t &value) {
+                            value = (m.X(rt, false) & low) | m.X(rt + 1, false) << 32;
+                            return seen == wanted;
+                        }))
+                        return Emulated::Refused;
+                    m.SetX(rs, old & low, false);
+                    m.SetX(rs + 1, old >> 32, false);
+                    FexPlatform::Pc(m.uc) += 4;
+                    return Emulated::Done;
+                }
                 if (!GuestAccess(guest, data, 2 * element, false, refused))
                     return Emulated::Refused;
                 uint64_t old0 = 0, old1 = 0;
@@ -2549,19 +2832,13 @@ class FexCpu final : public Cpu
                 // CAS.
                 if (!guest_of(address, size, guest))
                     return Emulated::Unknown;
-                if (!GuestAccess(guest, data, size, false, refused))
-                    return Emulated::Refused;
-                uint64_t old = 0;
-                memcpy(&old, data, size);
                 const uint64_t mask = size == 8 ? ~0ull : (1ull << (size * 8)) - 1;
-                if (old == (m.X(rs, false) & mask))
-                {
-                    const uint64_t value = m.X(rt, false);
-                    memcpy(data, &value, size);
-                    write_out = true;
-                    if (!GuestAccess(guest, data, size, true, refused))
-                        return Emulated::Refused;
-                }
+                uint64_t old = 0;
+                if (!GuestUpdate(guest, size, old, write_out, refused, [&](uint64_t seen, uint64_t &value) {
+                        value = m.X(rt, false) & mask;
+                        return seen == (m.X(rs, false) & mask);
+                    }))
+                    return Emulated::Refused;
                 m.SetX(rs, old, false);
                 FexPlatform::Pc(m.uc) += 4;
                 return Emulated::Done;
@@ -2722,48 +2999,38 @@ class FexCpu final : public Cpu
         unsigned guest = 0;
         if (!GuestOf(address, size, guest))
             return Emulated::Unknown;
-        uint8_t data[8] = {};
-        if (!GuestAccess(guest, data, size, false, refused))
-            return Emulated::Refused;
         uint64_t old = 0;
-        memcpy(&old, data, size);
+        if (o3 && opc == 4)
+        {
+            // LDAPR: a load.
+            if (!GuestAccess(guest, &old, size, false, refused))
+                return Emulated::Refused;
+            if (rt != 31)
+                m.SetX(rt, old, false);
+            FexPlatform::Pc(m.uc) += 4;
+            return Emulated::Done;
+        }
+        if (o3 && opc)
+            return Emulated::Unknown;
         const uint64_t mask = size == 8 ? ~0ull : (1ull << (size * 8)) - 1;
         const uint64_t operand = m.X(rs, false) & mask;
-        uint64_t result;
-        if (o3)
-        {
-            if (opc == 0)
-                result = operand;
-            else if (opc == 4)
-            {
-                // LDAPR: a load.
-                if (rt != 31)
-                    m.SetX(rt, old, false);
-                FexPlatform::Pc(m.uc) += 4;
-                return Emulated::Done;
-            }
-            else
-                return Emulated::Unknown;
-        }
-        else
-        {
-            const int64_t sold = (int64_t)SignExtend(old, size * 8), soperand = (int64_t)SignExtend(operand, size * 8);
-            switch (opc)
-            {
-            case 0: result = old + operand; break;
-            case 1: result = old & ~operand; break;
-            case 2: result = old ^ operand; break;
-            case 3: result = old | operand; break;
-            case 4: result = (uint64_t)std::max(sold, soperand); break;
-            case 5: result = (uint64_t)std::min(sold, soperand); break;
-            case 6: result = std::max(old, operand); break;
-            default: result = std::min(old, operand); break;
-            }
-        }
-        result &= mask;
-        memcpy(data, &result, size);
-        write_out = true;
-        if (!GuestAccess(guest, data, size, true, refused))
+        if (!GuestUpdate(guest, size, old, write_out, refused, [&](uint64_t seen, uint64_t &result) {
+                const int64_t sold = (int64_t)SignExtend(seen, size * 8), soperand = (int64_t)SignExtend(operand, size * 8);
+                switch (o3 ? 8 : opc)
+                {
+                case 0: result = seen + operand; break;
+                case 1: result = seen & ~operand; break;
+                case 2: result = seen ^ operand; break;
+                case 3: result = seen | operand; break;
+                case 4: result = (uint64_t)std::max(sold, soperand); break;
+                case 5: result = (uint64_t)std::min(sold, soperand); break;
+                case 6: result = std::max(seen, operand); break;
+                case 7: result = std::min(seen, operand); break;
+                default: result = operand;    // SWP
+                }
+                result &= mask;
+                return true;
+            }))
             return Emulated::Refused;
         if (rt != 31)
             m.SetX(rt, old, false);
@@ -2784,6 +3051,7 @@ class FexCpu final : public Cpu
         unsigned guest = 0;
         if (!GuestOf(host_address, 1, guest))
             return false;
+        World world(*this);
         uint8_t bits = pages[guest >> GuestPageBits];
         const bool jit = ctx->IsAddressInCodeBuffer(thread, pc);
         if (Debug() && ++debug_faults <= 200)
@@ -2838,6 +3106,19 @@ class FexCpu final : public Cpu
                 }
                 if (host_prot[guest >> host_page_bits] & PROT_WRITE)
                     return true;
+            }
+            // An ordered load or store across sixteen bytes: an ordinary one
+            // and a barrier take its place in the translation, for good.
+            if (alignment && jit && ((instruction & 0x3f200c00) == 0x19000000 || (instruction & 0x3ffffc00) == 0x089ffc00 ||
+                                     (instruction & 0x3ffffc00) == 0x08dffc00 || (instruction & 0x3ffffc00) == 0x38bfc000))
+            {
+                namespace Arm64 = FEXCore::ArchHelpers::Arm64;
+                FexPlatform::JitWriteScope writable;
+                if (const auto moved = Arm64::HandleUnalignedAccess(thread, Arm64::UnalignedHandlerType::HalfBarrier, pc, nullptr))
+                {
+                    FexPlatform::Pc(uc) += *moved;
+                    return true;
+                }
             }
             Machine m {uc};
             unsigned refused = 0;
@@ -2917,6 +3198,7 @@ class FexCpu final : public Cpu
         unsigned size = 1u << (instruction >> 30);
         if (((instruction >> 26) & 1) && ((instruction >> 23) & 1) && size == 1)
             size = 16;
+        world.Release();    // the hook may wait for somebody who changes the memory
         if (fault.hook && fault.hook(*this, kind, guest, size, fault.context))
             return true;
         static const unsigned errors[] = {0, CpuError::ReadUnmapped, CpuError::WriteUnmapped, CpuError::FetchUnmapped,
@@ -2931,13 +3213,46 @@ class FexCpu final : public Cpu
     }
 };
 
+FexCpu::Process::~Process()
+{
+    ctx.reset();
+    if (reservation)
+    {
+        munmap(reservation, ReservationBytes);
+    }
+    if (checked_code && checked_code != MAP_FAILED)
+        munmap(checked_code, GuestPages);
+    if (access_emulations && access_emulations != MAP_FAILED)
+        munmap(access_emulations, WindowBytes);
+    for (auto &entry : side)
+        free(entry.second);
+    if (pages)
+        munmap(pages, GuestPages);
+    if (has_side && has_side != MAP_FAILED)
+        munmap(has_side, WindowBytes >> host_page_bits);
+    if (emul && emul != MAP_FAILED)
+        munmap(emul, WindowBytes >> host_page_bits);
+    if (host_backed)
+        munmap(host_backed, WindowBytes >> host_page_bits);
+    if (checked)
+        munmap(checked, WindowBytes >> host_page_bits);
+    if (drops)
+        munmap(drops, WindowBytes >> host_page_bits);
+    if (host_prot && host_prot != MAP_FAILED)
+        munmap(host_prot, WindowBytes >> host_page_bits);
+    if (write_reported && write_reported != MAP_FAILED)
+        munmap(write_reported, GuestPages);
+}
+
 void SignalHandler(int signal, siginfo_t *info, void *context)
 {
     auto *uc = static_cast<ucontext_t *>(context);
     const uint64_t address = reinterpret_cast<uint64_t>(info->si_addr);
-    for (auto &slot : live)
+    // A process with host threads: the one that runs here comes first.
+    FexCpu *const here = running && running->shared->parallel ? running : nullptr;
+    for (unsigned i = here ? 0 : 1; i <= MaxCpus; ++i)
     {
-        FexCpu *cpu = slot.load(std::memory_order_acquire);
+        FexCpu *cpu = i ? live[i - 1].load(std::memory_order_acquire) : here;
         if (!cpu || !cpu->reservation)
             continue;
         // The call-return stack ran over one of its ends, which guest code that

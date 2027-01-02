@@ -47,7 +47,10 @@ static inline long fex_darwin_syscall(long nr, ...) {
       result = r < 0 ? -1 : 0;
     } else if (op == FUTEX_WAKE || op == FUTEX_WAKE_BITSET) {
       int count = (int)val;
-      int r = count == 1 ? os_sync_wake_by_address_any(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE)
+      // Darwin cannot choose whom to wake by a bitset. One thread of the wrong
+      // kind would go back to sleep and the right one never hear of it, so a
+      // wake with a bitset goes to all of them; each looks again for itself.
+      int r = count == 1 && op == FUTEX_WAKE ? os_sync_wake_by_address_any(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE)
                          : os_sync_wake_by_address_all(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
       if (r < 0 && errno == ENOENT) { errno = 0; r = 0; }
       result = r < 0 ? -1 : 0;

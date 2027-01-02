@@ -223,6 +223,17 @@ class Cpu
     // or null where the engine cannot say.
     virtual void *HostPointer(unsigned address, unsigned size) = 0;
 
+    // Another processor over the same memory, code and hooks, for another
+    // thread of the guest process; each may run on a host thread of its own
+    // at the same time. Only after HostThreads(true), and the first processor
+    // of the process goes last.
+    virtual unsigned NewThread(Cpu *&) { return CpuError::Resource; }
+    // Called with true before a processor waits for the others of its process
+    // to stand still, and with false after it: who holds a lock that another
+    // one may wait for in a fault hook has to let go of it in between.
+    using PauseHook = void (*)(bool waiting, void *context);
+    virtual void SetPauseHook(PauseHook, void *) {}
+
     // Execution. Run starts at begin and returns when a hook calls Stop, when
     // the guest reaches until, or with the error of an access or instruction
     // it could not complete; EIP then stands at the instruction that failed.
@@ -342,6 +353,11 @@ unsigned CreateCpu(CpuBackend, Cpu *&cpu, const char *purpose = nullptr);
 // for one that no provider registered.
 using CpuFactory = unsigned (*)(Cpu *&cpu);
 void RegisterCpuBackend(CpuBackend, CpuFactory);
+// Processors made from now on may have threads (Cpu::NewThread), and order
+// their accesses to memory as an x86 does. Before the first one is made. Only
+// with FEXCore (tools/host_fex_cpu.cpp).
+void HostThreads(bool on);
+bool HostThreads();
 // The engine of a new 32-bit Win32 process: FEXCore wherever a provider for it
 // is linked (the macOS host), Unicorn otherwise. NEO98_CPU=unicorn chooses
 // Unicorn anyway, NEO98_CPU=fex insists on FEXCore. Win16 always uses

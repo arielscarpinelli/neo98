@@ -628,6 +628,49 @@ bool Kernel::PollNetwork()
         Wake();
     return busy || !polls.empty() || !echoes.empty();
 }
+// Everything PollNetwork would find, as sockets the host watches. False where
+// only looking again helps: the resolver of the host has no socket.
+bool Kernel::WatchNetwork(unsigned long long &next)
+{
+    std::vector<NetHost::Sockets::Watched> list;
+    bool whole = true;
+    auto add = [&](const Endpoint &end, unsigned bits) {
+        if (!bits)
+            return;
+        list.push_back({end.id, bits});
+        if (end.outside >= 0)
+            list.push_back({end.outside, bits});
+    };
+    auto bits_of = [](const Endpoint &end, unsigned events) {
+        if (end.state == Endpoint::State::Connecting)
+            return unsigned(NetHost::Writable);
+        if (end.stream && end.state < Endpoint::State::Listening)
+            return 0u;
+        return (events & (CanReceive | CanReceiveUrgent | PeerClosed | Aborted | CanAccept) ? NetHost::Readable : 0u) |
+               (events & (CanSend | IsConnected | ConnectFailed) ? NetHost::Writable : 0u);
+    };
+    for (const auto &weak : endpoints)
+        if (const auto end = weak.lock())
+        {
+            whole &= end->questions.empty();
+            add(*end, (end->receives.empty() && end->accepts.empty() ? 0u : NetHost::Readable) |
+                          (end->sends.empty() && !end->connect ? 0u : NetHost::Writable) |
+                          (end->event ? bits_of(*end, end->wanted & ~end->told) : 0u));
+        }
+    for (const auto &request : polls)
+    {
+        next = std::min(next, request->deadline);
+        for (const auto &look : request->looks)
+            if (const auto end = look.end.lock())
+                add(*end, bits_of(*end, look.events));
+    }
+    for (const auto &echo : echoes)
+    {
+        next = std::min(next, echo->end);
+        list.push_back({echo->id, NetHost::Readable});
+    }
+    return whole && NetHost::Current()->Watch(list.data(), unsigned(list.size()));
+}
 void Kernel::CancelNetwork(const Thread *thread, KernelObject &object)
 {
     const auto end = dynamic_cast<Endpoint *>(&object);

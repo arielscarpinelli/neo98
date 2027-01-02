@@ -374,6 +374,7 @@ unsigned Kernel::StartTimer(unsigned timer, long long due, unsigned period, unsi
     system->Put(timer + 4, 0u);
     const unsigned long long wait = (unsigned long long)std::max(TimeLeft(due), 0ll);
     timers[timer] = {InterruptTime() + wait, period, dpc};
+    Kick();
     return was;
 }
 unsigned Kernel::XKeSetTimer(Thread &, const unsigned *a) { return StartTimer(a[0], (long long)((unsigned long long)a[2] << 32 | a[1]), 0, a[3]); }
@@ -745,6 +746,8 @@ unsigned Kernel::XObCreateObject(Thread &, const unsigned *a)
         return status;
     kernel_handle = false;
     object->name = name;
+    unsigned attributes = 0;
+    object->open_if = a[2] && memory->Get(a[2] + 12, attributes) && attributes & 0x80;
     // In front of a header may stand OBJECT_HEADER_NAME_INFO: the directory
     // (none here, so nothing is inherited from it), then the last part of the
     // name. WIN32K.SYS reads the names of its stations and desktops there.
@@ -777,8 +780,22 @@ unsigned Kernel::XObInsertObject(Thread &, const unsigned *a)
         return InvalidHandle;
     if (!object->name.empty())
     {
-        if (Named(object->name, false))
-            return ObjectNameCollision;
+        if (const auto existing = Named(object->name, false))
+        {
+            // Two programs at the same moment: both found none.
+            const auto *made = dynamic_cast<const KernelObject *>(object.get());
+            if (!made || !made->open_if || TypeOf(*existing) != made->type)
+                return ObjectNameCollision;
+            if (a[5])
+                memory->Put(a[5], NewHandle(existing, a[2]));
+            for (unsigned i = 0; i < a[3]; ++i)
+                Hold(existing);
+            if (a[4])
+                system->Put(a[4], Body(existing));
+            if (!--object->references)
+                held.erase(a[0]);
+            return ObjectNameExists;
+        }
         SetName(object, object->name);
     }
     if (a[5])
@@ -1054,6 +1071,8 @@ void Kernel::MoveTo(Thread &thread)
     cpu->Save(thread.registers);
     Enter(to);
     cpu->Restore(thread.registers);
+    if (cpu == thread.view)
+        PointTable(thread);
     memory->kernel = true;
     thread.exceptions = system->Get<unsigned>(0xffdff000);
     SetThreadBlock(thread);

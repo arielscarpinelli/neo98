@@ -100,6 +100,8 @@ class PosixSockets : public NetHost::Sockets
     }
     ~PosixSockets() override
     {
+        for (const int fd : waker)
+            if (fd >= 0) ::close(fd);
         for (int fd : fds)
             if (fd >= 0) ::close(fd);
     }
@@ -441,6 +443,34 @@ class PosixSockets : public NetHost::Sockets
         }
         ::poll(set.data(), (nfds_t)set.size(), (int)milliseconds);
     }
+    bool Watch(const Watched *list, U count) override
+    {
+        if (waker[0] < 0)
+        {
+            if (::pipe(waker))
+                return false;
+            for (const int fd : waker)
+                fcntl(fd, F_SETFL, O_NONBLOCK), fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        watched.assign(1, pollfd{waker[0], POLLIN, 0});
+        for (U i = 0; i < count; ++i)
+            if (const int fd = Fd(list[i].id); fd >= 0)
+                watched.push_back(pollfd{fd, short((list[i].bits & NetHost::Readable ? POLLIN | POLLPRI : 0) | (list[i].bits & NetHost::Writable ? POLLOUT : 0)), 0});
+        return true;
+    }
+    void WaitWatched(U milliseconds) override
+    {
+        ::poll(watched.data(), (nfds_t)watched.size(), (int)milliseconds);
+        char bytes[64];
+        while (::read(waker[0], bytes, sizeof bytes) == (ssize_t)sizeof bytes)
+            ;
+    }
+    void Interrupt() override
+    {
+        // A full pipe wakes as well as one more byte.
+        if (waker[1] >= 0 && ::write(waker[1], "", 1) < 0)
+            return;
+    }
     int Query(const char *name, U address) override
     {
         std::lock_guard<std::mutex> hold(lock);
@@ -609,6 +639,8 @@ class PosixSockets : public NetHost::Sockets
     std::mutex lock;
     std::vector<Lookup_> lookups;
     std::vector<int> fds;
+    std::vector<pollfd> watched;    // the first one is the pipe of Interrupt
+    int waker[2] = {-1, -1};
 
     static bool Forward(const char *name, Answered &r)
     {

@@ -14,6 +14,8 @@
 #include "nt_system.h"
 #include <map>
 #include <array>
+#include <mutex>
+#include <atomic>
 #include <cstdio>
 #include <condition_variable>
 #include <deque>
@@ -204,11 +206,19 @@ struct Thread : Object
     // The wait of a sleeping thread. deadline in units of 100 ns, 0 for none.
     std::vector<ObjectRef> wait;
     bool wait_all = false, alertable = false;
+    bool alerted = false;    // the next alertable wait for user mode ends at once
     unsigned long long deadline = 0;
     // What the thread finds when it goes on.
     bool has_result = false, has_apc = false;
     unsigned result = 0, success = 0;    // success: what stands for status 0
     Process *process = nullptr;
+    // With host threads: its own processor of the process, whether the host
+    // thread lives, sleeps, or is in code of user mode, where it has no lock.
+    X86::Cpu *view = nullptr;
+    bool hosted = false, asleep = false, in_user = false;
+    bool finish = false;                  // it ends as soon as it is back from user mode
+    unsigned slot = 0;                    // of its descriptor table
+    std::condition_variable awake;
     std::shared_ptr<Token> token;         // while it acts for somebody else
     std::vector<Process *> attached;    // kernel code of this thread works in their memory
     Process *Space() const { return attached.empty() ? process : attached.back(); }
@@ -240,6 +250,7 @@ struct KernelObject : Object    // made by a driver, or known only by its body
 {
     explicit KernelObject(unsigned type) : Object(Kind::Other), type(type) {}
     const unsigned type;
+    bool open_if = false;    // OBJ_OPENIF: one of the same name does as well
     bool Signaled(const Thread &) const override { return false; }
 };
 struct Job : KernelObject    // processes that are counted together
@@ -318,6 +329,10 @@ class Kernel
         std::string userinit;                // what the registry names as the first program of a user
         std::string setup;                   // WINLOGON runs this in the place of Setup, as at the first start
         bool window = false;                 // somebody sits in front of it: with nothing to do it waits for them
+        // One thread of the host for each of Windows, and as many processors as
+        // the host has; otherwise one for all of them, which take turns. Only
+        // an engine that can do it does (X86::Cpu::NewThread).
+        bool threads = true;
         bool keep = false;                   // write the registry back at the end
         unsigned blocks = 0;                 // log 6000 blocks of code from this address on; 1: those before each exception
         unsigned long long limit = 0;        // most service calls before the run is given up
@@ -376,8 +391,25 @@ class Kernel
     bool HasWindows(const ObjectRef &object) const;
     void TellPorts(Thread &thread);
     void Schedule();
+    void Prepare(Thread &thread);               // for its next stretch of code
+    bool Finish(Thread &thread, unsigned error);    // what ended the stretch; true: its turn is over
+    unsigned Processors() const;
+    // Host threads (nt_threads.cpp)
+    void Supervise();
+    void Host(const std::shared_ptr<Thread> &thread);
+    void Live(Thread &thread);
+    void Claim();
+    void Release();
+    void Vacate();
+    void Kick();
+    void StirSupervisor();
+    bool Runnable(const Thread &thread) const;
+    void Rouse(Thread &thread);
+    void StandStill(Thread &thread, Thread &target);
+    static void OnPause(bool waiting, void *context);
     void SwitchTo(Thread &thread);
     void SetThreadBlock(Thread &thread);
+    void PointTable(Thread &thread);    // its processor to its own descriptor table
     void Call(Thread &thread);
     void Trap(Thread &thread, unsigned error);
     bool Raise(Thread &thread, const Record &record, unsigned context = 0);
@@ -546,6 +578,7 @@ class Kernel
     bool TryAccept(Endpoint &end, NetRequest &request);
     bool TryPoll(NetRequest &request);
     bool PollNetwork();
+    bool WatchNetwork(unsigned long long &next);    // the host tells when a socket is ready
     unsigned CardControl(unsigned code, unsigned in, unsigned in_size, std::vector<unsigned char> &out);
     bool DescribeNetwork();    // whether there is a card
     std::vector<std::shared_ptr<Echo>> echoes;
@@ -641,10 +674,24 @@ unsigned ListProcesses(const unsigned *);
     unsigned exit_status = 0;
     unsigned long long calls = 0;
     size_t turn = 0;
-    bool ended = false, no_result = false, turn_over = false, kernel_handle = false, inherit_handle = false;
+    std::atomic<bool> ended {false};
+    bool no_result = false, turn_over = false, kernel_handle = false, inherit_handle = false;
     // What ended the last run of the processor.
-    int interrupt = -1;
-    bool faulted = false, slice_over = false;
+    struct Outcome
+    {
+        int interrupt = -1;
+        bool faulted = false, slice_over = false;
+        unsigned fault_kind = 0, fault_address = 0;
+        int blocks = 0;    // left of the slice, where the engine does not count
+    };
+    static thread_local Outcome outcome;
+    // With host threads everything here belongs to who holds this lock, and
+    // current, cpu, memory and now are the holder's.
+    std::mutex big;
+    static thread_local Thread *own;      // of the host thread
+    static thread_local bool holding;
+    unsigned hosts = 0;
+    bool hosting = false, deep = false, kicked = false, watching = false;    // deep: the supervisor sleeps for long
     struct Atom
     {
         std::u16string name;
@@ -658,8 +705,6 @@ unsigned ListProcesses(const unsigned *);
     std::map<std::u16string, std::weak_ptr<PipeName>> pipes;
     std::vector<std::weak_ptr<UserTimer>> user_timers;
     std::array<unsigned, 256> last_blocks{};
-    int blocks = 0;    // left of the slice, where the engine does not count
-    unsigned fault_kind = 0, fault_address = 0;
 };
 template <typename T> std::shared_ptr<T> Kernel::Get(unsigned handle, Kind kind, unsigned &status)
 {

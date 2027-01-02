@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A window for NeoXP: shows its screen and hands it the keyboard and the mouse.
-//     nt-window [--events FILE] FOLDER-OF-C
+//     nt-window [--one-thread] [--events FILE] FOLDER-OF-C
 // The kernel runs in a thread of its own; the window stays in the first one,
 // where macOS wants it. --events is for the tests: it reads lines of input
 // (see Player), and can save what the window shows.
@@ -228,6 +228,11 @@ int main(int count, char **arguments)
     Machine machine;
     Player player;
     int at = 1;
+    if (at < count && !strcmp(arguments[at], "--one-thread"))
+    {
+        machine.options.threads = false;
+        ++at;
+    }
     if (at + 1 < count && !strcmp(arguments[at], "--events"))
     {
         player.file = fopen(arguments[at + 1], "r");
@@ -235,7 +240,7 @@ int main(int count, char **arguments)
     }
     if (count - at != 1)
     {
-        fprintf(stderr, "nt-window [--events FILE] FOLDER-OF-C\n");
+        fprintf(stderr, "nt-window [--one-thread] [--events FILE] FOLDER-OF-C\n");
         return 125;
     }
     machine.options.drive_c = arguments[at];

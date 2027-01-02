@@ -505,6 +505,7 @@ unsigned Kernel::NtCreateTimer(Thread &, const unsigned *a)    // (out, access, 
     const auto timer = std::make_shared<UserTimer>();
     timer->manual = !a[3];    // NotificationTimer
     user_timers.push_back(timer);
+    Kick();
     return Create(a[0], a[2], a[1], timer);
 }
 unsigned Kernel::NtOpenTimer(Thread &, const unsigned *a) { return Open(a[0], a[2], a[1], Kind::Timer); }

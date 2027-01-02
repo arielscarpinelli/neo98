@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <cstring>
 #include <limits>
+#include <utility>
 namespace Nt
 {
 using X86::Reg;
@@ -617,6 +618,12 @@ long long TimeLeft(long long time)
     return time == std::numeric_limits<long long>::min() ? std::numeric_limits<long long>::max()
            : time < 0 ? -time : time - (long long)SystemTime();
 }
+// Whether an alert ends this wait. It was meant for user mode: a wait of kernel
+// code for itself leaves it alone.
+static bool TakeAlert(Thread &thread)
+{
+    return thread.alertable && (!thread.in_kernel || thread.user_wait) && std::exchange(thread.alerted, false);
+}
 unsigned Kernel::Wait(Thread &thread, std::vector<ObjectRef> objects, bool all, bool alertable, unsigned timeout)
 {
     thread.wait = std::move(objects);
@@ -631,6 +638,11 @@ unsigned Kernel::Wait(Thread &thread, std::vector<ObjectRef> objects, bool all, 
     {
         thread.wait.clear();
         return status;
+    }
+    if (TakeAlert(thread))
+    {
+        thread.wait.clear();
+        return Alerted;
     }
     if (alertable && !thread.apcs.empty())
     {
@@ -657,6 +669,8 @@ unsigned Kernel::Wait(Thread &thread, std::vector<ObjectRef> objects, bool all, 
 }
 void Kernel::Wake()
 {
+    if (hosting)
+        ++turn;
     const auto now = InterruptTime();
     if (!timers.empty())
         RunTimers();
@@ -670,6 +684,8 @@ void Kernel::Wake()
         unsigned status = Success;
         if (!thread.wait.empty() && TryWait(thread, status))
             ;
+        else if (TakeAlert(thread))
+            status = Alerted;
         else if (thread.alertable && !thread.apcs.empty())
         {
             status = UserApc;
@@ -685,6 +701,7 @@ void Kernel::Wake()
         thread.success = 0;
         thread.has_result = true;
         thread.state = Thread::State::Ready;
+        Rouse(thread);
     }
 }
 unsigned Kernel::NtWaitForSingleObject(Thread &thread, const unsigned *a)
@@ -781,6 +798,7 @@ unsigned Kernel::NtSuspendThread(Thread &thread, const unsigned *a)
     if (a[1] && !memory->Put(a[1], static_cast<Thread &>(*object).suspended))
         return AccessViolation;
     ++static_cast<Thread &>(*object).suspended;
+    StandStill(thread, static_cast<Thread &>(*object));
     return Success;
 }
 unsigned Kernel::NtResumeThread(Thread &thread, const unsigned *a)
@@ -792,7 +810,24 @@ unsigned Kernel::NtResumeThread(Thread &thread, const unsigned *a)
     if (a[1] && !memory->Put(a[1], target.suspended))
         return AccessViolation;
     target.suspended -= target.suspended ? 1 : 0;
+    Rouse(target);
     return Success;
+}
+// RPC parks its spare threads in alertable sleeps of 30 s and calls them back
+// with an alert.
+unsigned Kernel::NtAlertThread(Thread &thread, const unsigned *a)
+{
+    const auto object = Referenced(thread, a[0]);
+    if (!object || object->kind != Kind::Thread)
+        return object ? ObjectTypeMismatch : InvalidHandle;
+    static_cast<Thread &>(*object).alerted = true;
+    Wake();
+    return Success;
+}
+unsigned Kernel::NtAlertResumeThread(Thread &thread, const unsigned *a)
+{
+    const unsigned status = NtAlertThread(thread, a);
+    return status ? status : NtResumeThread(thread, a);
 }
 unsigned Kernel::NtQueueApcThread(Thread &thread, const unsigned *a)
 {
@@ -805,6 +840,8 @@ unsigned Kernel::NtQueueApcThread(Thread &thread, const unsigned *a)
 }
 unsigned Kernel::NtTestAlert(Thread &thread, const unsigned *)
 {
+    if (std::exchange(thread.alerted, false))
+        return Alerted;
     if (!thread.apcs.empty())
     {
         Set(Reg::Eax, Success);
@@ -1120,7 +1157,7 @@ unsigned Kernel::NtQuerySystemInformation(Thread &, const unsigned *a)
     case 44: bytes = 172; break;    // SystemCurrentTimeZoneInformation: none, the clock runs in UTC
     case 0:    // SystemBasicInformation
         out[1] = 156250, out[2] = 4096, out[3] = 0x1ff7c, out[4] = 1, out[5] = 0x1ffef, out[6] = 0x10000;
-        out[7] = AddressSpace::Lowest, out[8] = AddressSpace::Highest, out[9] = 1, out[10] = 1;
+        out[7] = AddressSpace::Lowest, out[8] = AddressSpace::Highest, out[9] = unsigned((1ull << Processors()) - 1), out[10] = Processors();
         bytes = 44;
         break;
     case 1:    // SystemProcessorInformation: a Pentium III
@@ -1252,7 +1289,6 @@ unsigned Kernel::NtNotifyChangeKey(Thread &thread, const unsigned *a)
         NtClearEvent(thread, a + 1);
     return Pending;
 }
-unsigned Kernel::NtAlertThread(Thread &, const unsigned *) { return Success; }
 // ------------------------------------------------------------- global atoms
 std::map<unsigned, Kernel::Atom>::iterator Kernel::AtomNamed(const std::u16string &name)
 {

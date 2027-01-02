@@ -121,7 +121,7 @@ How it works:
 
 ### Result: the original NTDLL runs
 
-All 40 checks of the program pass on FEX and on Unicorn: exceptions and
+All 45 checks of the program pass on FEX and on Unicorn: exceptions and
 unwinding, heaps, page rights, a growing stack, threads, events, semaphores,
 mutants, APCs, files, sections and the registry. A run is some 60000 service
 calls in less than half a second on FEX.
@@ -347,6 +347,26 @@ The socket test passes on FEX and on Unicorn, and so does the sound test. Window
 plays its startup sound, 3D Pinball is heard, `ping google.com` is answered and
 Internet Explorer 6 shows http://example.com. All of it on macOS only.
 
+Threads:
+
+- Each thread of Windows is a thread of the host (`src/nt/nt_threads.cpp`), and
+  the host shares out its processors. Windows sees as many as there are, up to
+  32. Code of user mode runs side by side; the kernel, WIN32K.SYS included, has
+  one lock.
+- FEX keeps the memory order of x86 in this mode, which costs about 3 %.
+- `--one-thread` lets all threads take turns on one host thread, and Windows
+  sees one processor. Unicorn always runs that way. It is there for old games
+  and to compare.
+- On an M2 Pro, work that four threads share takes 203 ms instead of 703 ms.
+  Handing things from thread to thread takes longer: 5000 round trips between
+  two events take 93 ms instead of 15 ms. The desktop is there after 9.5 s
+  instead of 12.5 s, and a quiet desktop takes as much of the host as before. The
+  desktop with 3D Pinball takes 2.2 GB of memory instead of 1.6 GB.
+- While programs wait for the network the host tells when a socket is ready.
+  With `--one-thread` the kernel looks every 5 ms.
+- `tools/test_cpu_threads.py` checks the engine, and the cases `parallel` and
+  `one-thread` of `tools/test_nt_gui.py` the kernel.
+
 Left out, and needed later:
 
 - Recording, the volume control of the tray (there is no mixer device), and the
@@ -355,7 +375,9 @@ Left out, and needed later:
 - AcceptEx, multicast, raw sockets, IPv6, NetBIOS and shared folders.
   Internet Explorer 6 knows none of today's encryption, so most https pages will
   not open.
-- While a program waits for the network or plays, the kernel looks every 5 ms.
+- While a program plays sound, the kernel looks every 5 ms.
 - No device can be added, removed or disabled, and programs that look for a
   card by its PCI number find none.
-- One thread of Windows runs at a time, on one processor of the host.
+- Only one thread at a time is in the kernel. Drawing and windows do not get
+  faster with more processors.
+- Host threads were not tried on Linux.
