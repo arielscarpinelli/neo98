@@ -1604,7 +1604,7 @@ unsigned Application::DefaultWindowMessage(unsigned hwnd, unsigned message, unsi
     // every other command carries the hit code in its low bits.
     if (message == 0xa1)
     {
-        if (wp >= 10 && wp <= 17) { TailOfGate(TailResult); return Send(hwnd, 0x112, wp - 0x1009, lp); } // SC_SIZE|WMSZ
+        if (wp >= 10 && wp <= 17) { TailOfGate(TailResult); return Send(hwnd, 0x112, 0xf000 | (wp - 9), lp); } // SC_SIZE|WMSZ
         if (wp == 2)
         {
             // For a caption press, the top-level
@@ -1660,14 +1660,19 @@ unsigned Application::DefaultWindowMessage(unsigned hwnd, unsigned message, unsi
         if (kept) PopHostFrame();
         return 0;
     }
-    if (message == 0x112 && ((wp & 0xfff0) == 0xf010 || (wp & 0xfff0) == 0xf000) &&
-        (User::Style(hwnd) & 0xc0000000) != 0x40000000)
+    if (message == 0x112 && ((wp & 0xfff0) == 0xf010 || (wp & 0xfff0) == 0xf000))
     {
+        // Child windows as well: an MDI child, the form in the designer of
+        // Visual Basic (tools/child_drag_fixture.c).
         // USER into the modal loop. A nonzero hit
         // nibble means the mouse started it, zero the system menu or a key.
         // Without "show window contents while dragging" USER draws an inverted
         // frame and moves the window on release.
         const bool mouse = (wp & 15) != 0;
+        // The drag holds the window where the pointer was for the last
+        // message, whatever lParam says: programs that let a window without a
+        // caption be dragged send SC_MOVE | HTCAPTION with 0 there.
+        if (mouse) lp = Api("GetMessagePos", nullptr);
         const bool kept = TakeFresh() && PushHostFrame(HostSizeMove);
         // Finish the window's pending paints before the outline locks the
         // desktop. A paint handler may skip drawing with an empty clip and
