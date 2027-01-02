@@ -1297,7 +1297,8 @@ unsigned Kernel::NtSetSystemInformation(Thread &thread, const unsigned *a)
     const Image &image = *module->image;
     system->Put(a[1] + 8, module->base);
     system->Put(a[1] + 12, module->base);
-    system->Put(a[1] + 16, module->base + image.entry);
+    const unsigned entry = module->base + image.entry;
+    system->Put(a[1] + 16, strcasecmp(module->name.c_str(), "framebuf.dll") ? entry : DisplayEntry(entry));
     system->Put(a[1] + 20, module->base + image.exports);
     return status;
 }

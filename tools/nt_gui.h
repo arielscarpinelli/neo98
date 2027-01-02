@@ -22,6 +22,7 @@ typedef struct { unsigned length; HANDLE root; UNICODE_STRING *name; unsigned at
 #define WS2_32 API
 #define SETUPAPI API
 #define DSOUND API
+#define DDRAW API
 #define DINPUT8 API
 #define OLE32 API
 #define STD __stdcall
@@ -96,6 +97,7 @@ USER32 void STD PostQuitMessage(int);
 USER32 unsigned STD SetTimer(HANDLE, unsigned, unsigned, void *);
 GDI32 HANDLE STD CreateFontW(int, int, int, int, int, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, const WCHAR *);
 GDI32 HANDLE STD SelectObject(HANDLE, HANDLE);
+GDI32 int STD SetBkColor(HANDLE, unsigned);
 GDI32 int STD TextOutW(HANDLE, int, int, const WCHAR *, int);
 WINMM int STD DriverCallback(unsigned, unsigned, HANDLE, unsigned, unsigned, unsigned, unsigned);
 WINMM int STD DefDriverProc(unsigned, HANDLE, unsigned, int, int);
@@ -147,6 +149,7 @@ SETUPAPI unsigned STD CM_Get_Sibling(unsigned *, unsigned, unsigned);
 SETUPAPI unsigned STD CM_Get_Depth(unsigned *, unsigned, unsigned);
 SETUPAPI unsigned STD CM_Get_Device_IDW(unsigned, WCHAR *, unsigned, unsigned);
 SETUPAPI unsigned STD CM_Locate_DevNodeW(unsigned *, const WCHAR *, unsigned);
+DDRAW int STD DirectDrawCreateEx(void *, void **, const void *, void *);
 DSOUND int STD DirectSoundCreate8(const void *, void **, void *);
 DINPUT8 int STD DirectInput8Create(HANDLE, unsigned, const void *, void **, void *);
 OLE32 int STD CoInitialize(void *);
@@ -156,6 +159,11 @@ NETAPI32 unsigned STD NetLocalGroupAddMembers(const WCHAR *, const WCHAR *, unsi
 ADVAPI32 int STD LsaOpenPolicy(UNICODE_STRING *, OBJECT_ATTRIBUTES *, unsigned, HANDLE *);
 ADVAPI32 int STD LsaQueryInformationPolicy(HANDLE, unsigned, void *);
 ADVAPI32 int STD LsaSetInformationPolicy(HANDLE, unsigned, void *);
+
+typedef struct { unsigned a; unsigned short b, c; unsigned char d[8]; } GUID;
+// Method n of an object, by its place in the table.
+#define CALL(object, n, types, ...) ((int(STD *) types)(*(void ***)(object))[n])(object, ##__VA_ARGS__)
+#define RELEASE(object) CALL(object, 2, (void *))
 
 static void Say(const WCHAR *text)
 {

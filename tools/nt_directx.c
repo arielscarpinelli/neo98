@@ -3,10 +3,6 @@
 // installed Windows (tools/test_nt_directx.py). The test hears the tone, types
 // and moves the mouse, and looks at the film.
 #include "nt_gui.h"
-typedef struct { unsigned a; unsigned short b, c; unsigned char d[8]; } GUID;
-// Method n of an object, by its place in the table.
-#define CALL(object, n, types, ...) ((int(STD *) types)(*(void ***)(object))[n])(object, ##__VA_ARGS__)
-#define RELEASE(object) CALL(object, 2, (void *))
 static HANDLE window;
 static int STD Procedure(HANDLE target, unsigned message, unsigned wide, unsigned l) { return DefWindowProcW(target, message, wide, l); }
 static void Pump(unsigned ms)

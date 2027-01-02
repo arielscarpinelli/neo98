@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""DirectSound, DirectInput and DirectShow in an installed Windows XP.
+"""DirectDraw, DirectSound, DirectInput and DirectShow in an installed Windows XP.
 
     build/analysis-venv/bin/python tools/test_nt_directx.py [--disk FOLDER]
 
-Runs tools/nt_directx.c on a copy of a disk whose welcome wizard is done and
+Runs tools/nt_directx.c and tools/nt_ddraw.c, each on its own copy of a disk whose welcome wizard is done and
 whose one user has no password. Takes a minute. Skipped where there is no such
 disk.
 """
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,7 @@ import nt_build  # noqa: E402
 import test_nt_probe  # noqa: E402
 from test_nt_desktop import copy, points  # noqa: E402
 
-PICTURES = 7
+PICTURES, DRAWN = 7, 20
 
 
 def longest_tone(path):
@@ -54,24 +55,45 @@ def main():
         nonlocal failed
         failed += not good
         print('  ok  ' if good else '  FAIL', text)
-    try:
-        copy(options.disk, work / 'c')
-        nt_build.build(ROOT / 'tools/nt_directx.c', work / 'c/DX.EXE', test_nt_probe.tool, runner.parent)
-        nt_build.sound_driver(work / 'c', test_nt_probe.tool, runner.parent)
-        # The Run box, the program, then keys and clicks until it has seen them.
-        steps = ['20000 key 5b e down', '50 key 13', '50 key 5b e up', r'2000 type C:\\DX.EXE\n', '2000 key 1e']
-        for n in range(8):
-            steps += ['500 key 1e', f'100 move {300 + 20 * n} {200 + 10 * n}', f'100 click {310 + 20 * n} {210 + 10 * n}']
-        steps += [f'1500 screen {work / str(n)}.bmp' for n in range(PICTURES)] + ['22000 end']
-        script, sound = work / 'script', work / 'sound.wav'
-        script.write_text('\n'.join(steps) + '\n')
-        done = subprocess.run([str(runner), '--system', '--keep', '--sound', str(sound), '--script', str(script), str(work / 'c'),
-                               r'C:\WINDOWS\system32\smss.exe'], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, errors='replace', timeout=200)
-        log = done.stdout.splitlines(keepends=True)
+
+    def run(name, program, steps):
+        """Starts a program from the Run box; the lines of the log."""
+        folder = work / name
+        folder.mkdir()
+        copy(options.disk, folder / 'c')
+        nt_build.build(ROOT / 'tools' / program, folder / 'c/DX.EXE', test_nt_probe.tool, runner.parent)
+        nt_build.sound_driver(folder / 'c', test_nt_probe.tool, runner.parent)
+        steps = ['20000 key 5b e down', '50 key 13', '50 key 5b e up', r'2000 type C:\\DX.EXE\n'] + steps
+        (folder / 'script').write_text('\n'.join(steps) + '\n')
+        done = subprocess.run([str(runner), '--system', '--keep', '--sound', str(folder / 'sound.wav'), '--script', str(folder / 'script'),
+                               str(folder / 'c'), r'C:\WINDOWS\system32\smss.exe'], cwd=ROOT, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=200)
+        return done.stdout.splitlines(keepends=True)
+
+    def report(log):
         for line in log:
             if line.startswith(('  ok', '  BAD')):
                 check(line.startswith('  ok'), line[7:].strip())
+    try:
+        # Keys and clicks until the program has seen them.
+        steps = ['2000 key 1e']
+        for n in range(8):
+            steps += ['500 key 1e', f'100 move {300 + 20 * n} {200 + 10 * n}', f'100 click {310 + 20 * n} {210 + 10 * n}']
+        steps += [f'1500 screen {work / str(n)}.bmp' for n in range(PICTURES)] + ['22000 end']
+        draws = [f'500 screen {work / f"draw{n}"}.bmp' for n in range(DRAWN)] + ['4000 end']
+        with ThreadPoolExecutor() as pool:
+            others, drawing = pool.submit(run, 'others', 'nt_directx.c', steps), pool.submit(run, 'draw', 'nt_ddraw.c', draws)
+            log, drawn = others.result(), drawing.result()
+        sound = work / 'others/sound.wav'
+        report(drawn)
+        check('DIRECTDRAW END\n' in drawn, 'DirectDraw comes to its end')
+        colors = [points(work / f'draw{n}.bmp') for n in range(DRAWN) if (work / f'draw{n}.bmp').exists()]
+        full = [data for size, data in colors if tuple(size) == (640, 480)]
+        check(any(data.count(b'\x00\x00\xff') > 250000 for data in full), 'the red picture is seen')
+        check(any(data.count(b'\x00\xff\x00') > 250000 and data.count(b'\xff\x00\x00' * 100) >= 90 for data in full),
+              'then the green one with the blue square')
+        check(colors and tuple(colors[-1][0]) != (640, 480), 'the desktop has its size again')
+        report(log)
         check('DIRECTX END\n' in log, 'the program comes to its end')
         shown = [data for name in range(PICTURES) if (work / f'{name}.bmp').exists() for data in [points(work / f'{name}.bmp')[1]]
                  if data.count(b'\xfb\xfb\x03' * 20) > 1000]    # the clock of the film, as its codec draws it
@@ -80,7 +102,7 @@ def main():
         # a stop cuts that off.
         check(sound.exists() and 0.6 <= longest_tone(sound) <= 1.2, '441 Hz is heard from DirectSound without a break')
         if failed:
-            print(''.join(log[-25:]))
+            print(''.join(drawn[-25:] + log[-25:]))
     finally:
         shutil.rmtree(work)
     print('NT DIRECTX', 'FAIL' if failed else 'PASS')

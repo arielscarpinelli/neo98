@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// DirectDraw under the original DXG.SYS. The original FRAMEBUF.DLL stays the
+// display driver of GDI; the functions a driver with DirectDraw has on top
+// (DrvGetDirectDrawInfo, DrvEnableDirectDraw) and what they name are here.
+// Video memory is one block of the host: the screen starts at its first byte,
+// DXG.SYS hands out the rest, and a flip moves the place the screen starts at.
+#include "nt_kernel.h"
+#include <cstring>
+namespace Nt
+{
+using X86::Reg;
+namespace
+{
+enum : unsigned { NotHandled = 0, Handled = 1, StillDrawing = 0x8876021c, Unsupported = 0x80004001, WrongMemory = 0x8007000e };
+enum : unsigned    // DDSCAPS_ and DDCAPS_
+{
+    Flips = 0x10, Plain = 0x40, Primary = 0x200, InVideo = 0x4000, Visible = 0x8000, LocalVideo = 0x10000000,
+    CanRenderWindowed = 0x80000, FlipNoVsync = 0x400000, WideSurfaces = 0x1000,
+};
+constexpr unsigned HeapStart = 8 << 20;    // behind the largest mode
+constexpr unsigned long long Frame = 166667;    // 60 Hz, in units of 100 ns
+struct PixelFormat { unsigned size = 32, flags = 0x40, fourcc = 0, bits = 0, masks[4] = {}; };
+struct VideoInformation    // VIDEOMEMORYINFO
+{
+    unsigned primary = 0, flags = 0, width, height, pitch;
+    PixelFormat format;
+    unsigned plain = 16, overlay = 16, texture = 16, depth = 16, alpha = 16, address;
+};
+struct HalInformation    // DD_HALINFO
+{
+    unsigned size = 0x1a0;
+    VideoInformation video;
+    unsigned caps[0x13c / 4] = {};
+    unsigned get_information = 0, flags = 0, d3d_data = 0, d3d_callbacks = 0, buffer_callbacks = 0;
+};
+static_assert(sizeof(VideoInformation) == 0x4c && sizeof(HalInformation) == 0x1a0);
+struct Heap { unsigned flags = 1, start = HeapStart, end = Kernel::VideoBytes - 1, caps = 0, caps_alt = 0, heap = 0; };    // VIDEOMEMORY
+} // namespace
+
+unsigned Kernel::DisplayEntry(unsigned original)
+{
+    driver_entry = original;
+    return Stub({"DrvEnableDriver", &Kernel::XDrvEnableDriver, 3});
+}
+unsigned Kernel::XDrvEnableDriver(Thread &thread, const unsigned *a)
+{
+    // (version, bytes, DRVENABLEDATA: version, count, functions)
+    const unsigned back = Get(Reg::Eip), data = a[2];
+    no_result = true;
+    CallGuest(thread, driver_entry, {a[0], a[1], a[2]}, [this, back, data](unsigned good) {
+        const unsigned count = system->Get<unsigned>(data + 4), table = system->Get<unsigned>(data + 8);
+        if (good && !display_table)
+        {
+            MakeDisplayCalls();
+            display_table = system->Allocate((count + 3) * 8);
+            memcpy(system->Host(display_table, count * 8), system->Host(table, count * 8), count * 8);
+            const unsigned more[6] = {60, Stub({"DrvEnableDirectDraw", &Kernel::XDrvEnableDirectDraw, 4}),
+                                      61, Stub({"DrvDisableDirectDraw", &Kernel::XDrvDisableDirectDraw, 1}),
+                                      59, Stub({"DrvGetDirectDrawInfo", &Kernel::XDrvGetDirectDrawInfo, 6})};
+            system->Put(display_table + count * 8, more);
+        }
+        if (good)
+        {
+            system->Put(data + 4, count + 3);
+            system->Put(data + 8, display_table);
+        }
+        Set(Reg::Eip, back);
+        Set(Reg::Eax, good);
+    });
+    return 0;
+}
+unsigned Kernel::XDrvGetDirectDrawInfo(Thread &, const unsigned *a)
+{
+    // (device, DD_HALINFO, heaps, VIDEOMEMORY list, codes, list of codes):
+    // asked twice, the second time with room for the lists
+    HalInformation hal;
+    hal.video.width = screen.width, hal.video.height = screen.height, hal.video.pitch = screen.stride;
+    hal.video.address = screen.base;
+    hal.video.format.bits = screen.bits;
+    const bool deep = screen.bits == 32;
+    const unsigned masks[4] = {deep ? 0xff0000u : 0xf800u, deep ? 0xff00u : 0x7e0u, deep ? 0xffu : 0x1fu, 0};
+    memcpy(hal.video.format.masks, masks, sizeof masks);
+    hal.caps[0] = sizeof hal.caps;
+    // DXG.SYS refuses a driver that says DDCAPS_GDI.
+    hal.caps[2] = CanRenderWindowed | FlipNoVsync | WideSurfaces;
+    hal.caps[0x3c / 4] = hal.caps[0x40 / 4] = VideoBytes - HeapStart;
+    hal.caps[0x84 / 4] = Flips | Plain | Primary | InVideo | Visible | LocalVideo;
+    hal.get_information = display_calls[0];
+    hal.flags = 4;    // DDHALINFO_GETDRIVERINFOSET
+    system->Put(a[1], hal);
+    system->Put(a[2], 1u);
+    system->Put(a[4], 0u);
+    if (a[3])
+        system->Put(a[3], Heap());
+    return 1;
+}
+unsigned Kernel::XDrvEnableDirectDraw(Thread &, const unsigned *a)
+{
+    // (device, DD_CALLBACKS, DD_SURFACECALLBACKS, DD_PALETTECALLBACKS)
+    const unsigned driver[11] = {sizeof driver, 0x80000000u | 0x10 | 0x20, 0, 0, 0, 0, display_calls[1], display_calls[2], 0, 0, display_calls[3]};
+    const unsigned surface[16] = {sizeof surface, 0x2 | 0x8 | 0x200, 0, display_calls[4], 0, display_calls[5], 0, 0, 0, 0, 0, display_calls[6]};
+    const unsigned palette[4] = {sizeof palette};
+    system->Put(a[1], driver);
+    system->Put(a[2], surface);
+    system->Put(a[3], palette);
+    return 1;
+}
+unsigned Kernel::XDrvDisableDirectDraw(Thread &, const unsigned *)
+{
+    const std::lock_guard guard(screen_lock);
+    screen.start = 0;
+    return 0;
+}
+void Kernel::MakeDisplayCalls()
+{
+    const Gate calls[] = {{"DdGetDriverInfo", &Kernel::XDdGetDriverInfo, 1}, {"DdWaitForVerticalBlank", &Kernel::XDdWaitForVerticalBlank, 1},
+                          {"DdCanCreateSurface", &Kernel::XDdCanCreateSurface, 1}, {"DdMapMemory", &Kernel::XDdMapMemory, 1},
+                          {"DdFlip", &Kernel::XDdFlip, 1}, {"DdLock", &Kernel::XDdLock, 1}, {"DdGetFlipStatus", &Kernel::XDdGetFlipStatus, 1}};
+    for (const auto &call : calls)
+        display_calls.push_back(Stub(call));
+}
+unsigned Kernel::XDdGetDriverInfo(Thread &, const unsigned *a)
+{
+    // (device, size, flags, GUID, bytes expected, where to; bytes, result)
+    if (options.trace)
+        Log(Format("DirectDraw asks for %08x", system->Get<unsigned>(a[0] + 12)));
+    system->Put(a[0] + 0x28, unsigned(Unsupported));
+    return Handled;
+}
+unsigned Kernel::XDdCanCreateSurface(Thread &, const unsigned *a)
+{
+    // (DirectDraw, description, whether the format differs; result)
+    system->Put(a[0] + 12, system->Get<unsigned>(a[0] + 8) ? 0x88760218u : 0u);    // DDERR_INVALIDPIXELFORMAT
+    return Handled;
+}
+unsigned Kernel::XDdMapMemory(Thread &thread, const unsigned *a)
+{
+    // (DirectDraw, map, process, where; result)
+    const auto process = std::dynamic_pointer_cast<Process>(Referenced(thread, system->Get<unsigned>(a[0] + 8)));
+    AddressSpace &space = process && process->memory ? *process->memory : *memory;
+    unsigned status = Success;
+    if (system->Get<unsigned>(a[0] + 4))
+    {
+        unsigned base = 0;
+        status = space.Map(base, VideoBytes, Page::ReadWrite, Mem::Mapped, screen.memory, "");
+        system->Put(a[0] + 12, status ? 0u : base);
+    }
+    else
+        status = space.Unmap(system->Get<unsigned>(a[0] + 12));
+    system->Put(a[0] + 16, status ? unsigned(WrongMemory) : 0u);
+    return Handled;
+}
+void Kernel::SleepUntil(Thread &thread, unsigned long long time)
+{
+    thread.wait.clear();
+    thread.wait_all = thread.alertable = false;
+    thread.deadline = time;
+    thread.success = Handled;    // what the function answers afterwards
+    thread.state = Thread::State::Waiting;
+}
+// ---------------------------------------------------------------- surfaces
+unsigned Kernel::XDdLock(Thread &, const unsigned *a)
+{
+    // (DirectDraw, surface, has a rectangle, rectangle, address; result, ...)
+    system->Put(a[0] + 0x20, 0u);
+    return NotHandled;    // DXG.SYS works out the address
+}
+unsigned Kernel::XDdFlip(Thread &thread, const unsigned *a)
+{
+    // (DirectDraw, surface shown, surface to show, flags; result, ...)
+    const auto time = InterruptTime();
+    const unsigned flags = system->Get<unsigned>(a[0] + 12);
+    // A flip is taken at a blank of the screen; a second one before that waits.
+    // DirectDraw asks again and again for a program that waits: it sleeps here.
+    if (!(flags & 8) && time < flip_done)
+    {
+        system->Put(a[0] + 16, unsigned(StillDrawing));
+        if (flags & 1)
+            SleepUntil(thread, flip_done);
+        return Handled;
+    }
+    const unsigned target = system->Get<unsigned>(system->Get<unsigned>(a[0] + 8));
+    const unsigned place = system->Get<unsigned>(target + 8);
+    if (place >= VideoBytes)
+        return system->Put(a[0] + 16, unsigned(WrongMemory)), Handled;
+    {
+        const std::lock_guard guard(screen_lock);
+        screen.start = place;
+    }
+    flip_done = (time / Frame + 1) * Frame;
+    system->Put(a[0] + 16, 0u);
+    return Handled;
+}
+unsigned Kernel::XDdGetFlipStatus(Thread &, const unsigned *a)
+{
+    system->Put(a[0] + 12, InterruptTime() < flip_done ? unsigned(StillDrawing) : 0u);
+    return Handled;
+}
+unsigned Kernel::XDdWaitForVerticalBlank(Thread &thread, const unsigned *a)
+{
+    // (DirectDraw, flags: 1 begin, 4 end, 0x80000000 only ask, whether it is in one, event; result)
+    const auto time = InterruptTime(), at = time % Frame, length = Frame / 20;
+    const unsigned flags = system->Get<unsigned>(a[0] + 4);
+    system->Put(a[0] + 16, 0u);
+    if (flags & 0x80000000u)
+    {
+        system->Put(a[0] + 8, unsigned(at < length));
+        return Handled;
+    }
+    SleepUntil(thread, time - at + (!(flags & 4) ? Frame : at < length ? length : Frame + length));
+    return Handled;
+}
+} // namespace Nt

@@ -369,17 +369,21 @@ Threads:
 
 DirectX:
 
+- DirectDraw: the original DXG.SYS over FRAMEBUF.DLL, to which the kernel adds the
+  functions of a driver with DirectDraw (`src/nt/nt_display.cpp`). There are
+  128 MB of video memory; a flip moves the place the picture starts at, 60 times
+  a second. Blits are done by DirectDraw itself, on the processor.
 - DirectSound, DirectInput and DirectShow are the original ones and need nothing
   of their own. `tools/test_nt_directx.py` plays a tone, reads keys and the
-  mouse, and plays a WAV, `clock.avi` and a WMA. It needs an installed Windows.
+  mouse, plays a WAV, `clock.avi` and a WMA, and flips and blits with
+  DirectDraw. With one thread it can fail on a busy machine: the tone breaks. It needs an installed Windows.
 
 Left out, and needed later:
 
 - Recording, the volume control of the tray (there is no mixer device), and the
   instruments of GM.DLS: notes are played by the plain voices of Neo98.
 - DirectSound mixes about 250 ms ahead, as it does over any driver of WINMM.DLL.
-- DirectDraw and Direct3D: DXDIAG.EXE finds neither. The display driver is the
-  original one for plain memory.
+- Direct3D: DXDIAG.EXE finds none. Overlays and video ports are missing too.
 - Joysticks, and recording through DirectShow.
 - AcceptEx, multicast, raw sockets, IPv6, NetBIOS and shared folders.
   Internet Explorer 6 knows none of today's encryption, so most https pages will

@@ -358,6 +358,7 @@ class Kernel
         unsigned x = 0, y = 0, buttons = 0;    // as in MOUSE_INPUT_DATA: 1 2 left, 4 8 right, 10h 20h middle, 400h wheel
     };
     void Post(const Input &input);
+    static constexpr unsigned VideoBytes = 128 << 20;
     bool CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned &height) const;    // as XRGB; false before there is one
     bool SaveScreen(const std::string &path) const;    // a BMP of what the screen shows
     unsigned ExitStatus() const { return exit_status; }
@@ -481,6 +482,17 @@ class Kernel
     struct Gate { std::string name; Service body = nullptr; unsigned words = 0; bool fast = false, service = false; };
     struct Module { std::string name; std::shared_ptr<Image> image; unsigned base = 0, object = 0; };
     bool StartSystem();
+    // DirectDraw: nt_display.cpp.
+    unsigned DisplayEntry(unsigned original);
+    void MakeDisplayCalls();
+    void SleepUntil(Thread &thread, unsigned long long time);
+    unsigned XDrvEnableDriver(Thread &, const unsigned *), XDrvGetDirectDrawInfo(Thread &, const unsigned *), XDrvEnableDirectDraw(Thread &, const unsigned *),
+        XDrvDisableDirectDraw(Thread &, const unsigned *), XDdGetDriverInfo(Thread &, const unsigned *), XDdWaitForVerticalBlank(Thread &, const unsigned *),
+        XDdCanCreateSurface(Thread &, const unsigned *), XDdMapMemory(Thread &, const unsigned *), XDdFlip(Thread &, const unsigned *),
+        XDdLock(Thread &, const unsigned *), XDdGetFlipStatus(Thread &, const unsigned *);
+    unsigned driver_entry = 0, display_table = 0;
+    std::vector<unsigned> display_calls;
+    unsigned long long flip_done = 0;    // when the last flip is seen
     void StartWin32k(Thread &thread);
     void MakeSecurityExports();
     Module *LoadModule(const std::string &name, unsigned &status);
@@ -626,6 +638,7 @@ unsigned ListProcesses(const unsigned *);
     {
         std::shared_ptr<HostMemory> memory;
         unsigned base = 0, mode = 0, width = 0, height = 0, stride = 0, bits = 0;
+        unsigned start = 0;    // where in the memory the picture begins
     } screen;
     mutable std::mutex screen_lock;      // for its size and its memory; the points themselves may change while they are read
     std::mutex inbox_lock;

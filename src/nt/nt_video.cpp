@@ -76,6 +76,7 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
                 return InvalidParameter;
             const std::lock_guard guard(screen_lock);
             screen.mode = mode;
+            screen.start = 0;
             screen.width = modes[mode].width;
             screen.height = modes[mode].height;
             screen.bits = modes[mode].bits;
@@ -86,12 +87,13 @@ unsigned Kernel::DeviceControl(const std::u16string &device, unsigned code, unsi
         }
         case 0x230458:
         {
-            const unsigned bytes = 8 << 20;
+            // Too large for the views of sections: it has a place of its own.
+            constexpr unsigned bytes = VideoBytes, place = 0x90000000;
             if (!screen.memory)
             {
                 const std::lock_guard guard(screen_lock);
                 screen.memory = std::make_shared<HostMemory>(bytes);
-                screen.base = system->MapView(bytes, screen.memory);
+                screen.base = system->Map(place, bytes, screen.memory, X86::Prot::Read | X86::Prot::Write) ? place : 0;
             }
             const unsigned map[4] = {screen.base, bytes, screen.base, modes[screen.mode].stride * modes[screen.mode].height};
             return screen.base ? answer(map, sizeof map) : unsigned(NoMemory);
@@ -116,7 +118,7 @@ bool Kernel::CopyScreen(std::vector<unsigned> &pixels, unsigned &width, unsigned
     pixels.resize(size_t(width) * height);
     for (unsigned y = 0; y < height; ++y)
     {
-        const unsigned char *from = now.memory->bytes + y * now.stride;
+        const unsigned char *from = now.memory->bytes + now.start + y * now.stride;
         unsigned *to = &pixels[size_t(y) * width];
         if (now.bits == 32)
             memcpy(to, from, size_t(width) * 4);
@@ -143,7 +145,7 @@ bool Kernel::SaveScreen(const std::string &path) const
     for (unsigned y = 0; y < screen.height; ++y)
         for (unsigned x = 0; x < screen.width; ++x)
         {
-            const unsigned char *from = screen.memory->bytes + y * screen.stride + x * screen.bits / 8;
+            const unsigned char *from = screen.memory->bytes + screen.start + y * screen.stride + x * screen.bits / 8;
             unsigned char *to = &rows[(screen.height - 1 - y) * row + x * 3];
             if (screen.bits == 32)
                 memcpy(to, from, 3);

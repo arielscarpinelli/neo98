@@ -13,7 +13,7 @@ def build(source, target, tool, out, subsystem='windows', library=False):
     out.mkdir(parents=True, exist_ok=True)
     libraries = []
     text = (ROOT / 'tools/nt_gui.h').read_text()
-    for name_of_library in ('NTDLL', 'KERNEL32', 'USER32', 'GDI32', 'NETAPI32', 'ADVAPI32', 'WINMM', 'WS2_32', 'SETUPAPI', 'DSOUND', 'DINPUT8', 'OLE32'):
+    for name_of_library in ('NTDLL', 'KERNEL32', 'USER32', 'GDI32', 'NETAPI32', 'ADVAPI32', 'WINMM', 'WS2_32', 'SETUPAPI', 'DSOUND', 'DDRAW', 'DINPUT8', 'OLE32'):
         lines = [f'LIBRARY {name_of_library}.dll', 'EXPORTS']
         for name, arguments in re.findall(rf'^{name_of_library} .*?STD (\w+)\((.*)\);', text, re.M):
             lines.append(f"    {name}@{0 if arguments == 'void' else 4 * (arguments.count(',') + 1)}")
